@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Linoria + Silent Aim + Blatant + ESP)
+-- COMBAT ESP : lpl | Fearless Contract (Linoria + Silent Aim Sans Hook Bloquant)
 -- ============================================================================
 local HubContext = ...
 local g = (type(getgenv) == "function") and getgenv() or nil
@@ -7,7 +7,6 @@ local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local CoreGui = game:GetService("CoreGui")
@@ -299,88 +298,6 @@ local function GetAimPoint()
 	return cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.new(0, 0)
 end
 
-local function getClosestSilentTarget(maxDist, partName, teamCheck, originPos)
-	local cam = GetCamera()
-	if not cam then return nil end
-	local center = GetAimPoint()
-	local best, bestD = nil, maxDist
-
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr == LocalPlayer or (teamCheck and IsTeammate(plr)) then continue end
-		local char = plr.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not char or not hum or hum.Health <= 0 then continue end
-		local part = char:FindFirstChild(partName) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-		if not part then continue end
-		if not IsVisible(originPos or cam.CFrame.Position, part, char) then continue end
-
-		local sp, onScreen = cam:WorldToViewportPoint(part.Position)
-		if onScreen then
-			local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-			if d < bestD then
-				bestD = d
-				best = part
-			end
-		end
-	end
-	return best
-end
-
--- Hook Silent Aim installé uniquement quand tu actives le toggle
-local silentHookInstalled = false
-local function ensureSilentAimHook()
-	if silentHookInstalled or (g and g.lpl_LinoriaSilentHookInstalled) then
-		return
-	end
-	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-		return
-	end
-
-	silentHookInstalled = true
-	if g then g.lpl_LinoriaSilentHookInstalled = true end
-
-	local oldNamecall
-	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-		local method = getnamecallmethod()
-		if g and not g.lpl_IsUnloaded and g.lpl_ActiveSilentState and (method == "FireServer" or method == "fireServer") then
-			local sCfg = g.lpl_ActiveSilentState
-			local targetFn = g.lpl_GetSilentTargetFn
-			if sCfg.Enabled and type(targetFn) == "function" then
-				local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
-				local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
-				if fireRemote and self == fireRemote then
-					local chance = math.clamp(tonumber(sCfg.HitChance) or 100, 0, 100)
-					if math.random(1, 100) <= chance then
-						local args = { ... }
-						local payload = args[1]
-						local cam = workspace.CurrentCamera
-						local origin = (type(payload) == "table" and typeof(payload.origin) == "Vector3")
-							and payload.origin
-							or (cam and cam.CFrame.Position or Vector3.zero)
-
-						local targetPart = targetFn(sCfg.FOVRadius, sCfg.TargetPart, sCfg.TeamCheck, origin)
-						if targetPart then
-							local delta = targetPart.Position - origin
-							if delta.Magnitude > 1e-4 then
-								if type(payload) == "table" and typeof(payload.aimDir) == "Vector3" then
-									local newPayload = table.clone(payload)
-									newPayload.aimDir = delta.Unit
-									args[1] = newPayload
-									return oldNamecall(self, unpack(args))
-								elseif typeof(args[1]) == "Vector3" then
-									args[1] = delta.Unit
-									return oldNamecall(self, unpack(args))
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-		return oldNamecall(self, ...)
-	end)
-end
-
 -- UI Silent Aim
 local SilentBox = Tabs.SilentAim:AddLeftGroupbox("Silent Aim")
 local SilentEnabledToggle = SilentBox:AddToggle("SilentAimEnabled", {
@@ -388,7 +305,6 @@ local SilentEnabledToggle = SilentBox:AddToggle("SilentAimEnabled", {
 	Default = State.SilentAim.Enabled,
 	Callback = function(v)
 		State.SilentAim.Enabled = v
-		if v then ensureSilentAimHook() end
 	end,
 })
 local SilentFOVToggle = SilentBox:AddToggle("SilentAimShowFOV", {
@@ -698,7 +614,6 @@ ConfigDropdown = ConfigBox:AddDropdown("ConfigListDropdown", {
 			SelectedConfigName = clean
 			if loadConfig(clean) then
 				syncUIWithState()
-				if State.SilentAim.Enabled then ensureSilentAimHook() end
 				notify("Loaded : " .. clean)
 			end
 		end
@@ -852,8 +767,6 @@ if g then
 	cleanupLegacyGlobals()
 	g.lpl_IsUnloaded = false
 	g.lpl_ESPIsUnloaded = false
-	g.lpl_ActiveSilentState = State.SilentAim
-	g.lpl_GetSilentTargetFn = getClosestSilentTarget
 	g.lpl_ActiveConnections = Connections
 	g.lpl_ESPConnections = Connections
 	g.lpl_ActiveESPObjects = ESP_Objects
@@ -893,8 +806,10 @@ RunService:BindToRenderStep("lpl_LinoriaCombatESP", Enum.RenderPriority.Camera.V
 
 	local myChar = LocalPlayer.Character
 	local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChildWhichIsA("BasePart"))
-	local closestHead = nil
-	local shortest = activeFov
+	local closestSilentPart = nil
+	local closestBlatantHead = nil
+	local shortestSilent = State.SilentAim.FOVRadius
+	local shortestBlatant = State.Blatant.BlatantFOV
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr == LocalPlayer then continue end
@@ -944,14 +859,30 @@ RunService:BindToRenderStep("lpl_LinoriaCombatESP", Enum.RenderPriority.Camera.V
 			end
 		end
 
-		if State.Blatant.BlatantFullMode and alive and not mate then
-			if IsVisible(cam.CFrame.Position, head, char) then
-				local sp, onScreen = cam:WorldToViewportPoint(head.Position)
-				if onScreen then
-					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-					if d < shortest then
-						shortest = d
-						closestHead = head
+		if alive then
+			if State.SilentAim.Enabled and not (State.SilentAim.TeamCheck and mate) then
+				local sPart = char:FindFirstChild(State.SilentAim.TargetPart) or head
+				if sPart and IsVisible(cam.CFrame.Position, sPart, char) then
+					local sp, onScreen = cam:WorldToViewportPoint(sPart.Position)
+					if onScreen then
+						local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+						if d < shortestSilent then
+							shortestSilent = d
+							closestSilentPart = sPart
+						end
+					end
+				end
+			end
+
+			if State.Blatant.BlatantFullMode and not mate then
+				if IsVisible(cam.CFrame.Position, head, char) then
+					local sp, onScreen = cam:WorldToViewportPoint(head.Position)
+					if onScreen then
+						local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+						if d < shortestBlatant then
+							shortestBlatant = d
+							closestBlatantHead = head
+						end
 					end
 				end
 			end
@@ -959,8 +890,16 @@ RunService:BindToRenderStep("lpl_LinoriaCombatESP", Enum.RenderPriority.Camera.V
 	end
 
 	local cursorFree = (UserInputService.MouseBehavior == Enum.MouseBehavior.Default)
-	if closestHead and not cursorFree and State.Blatant.BlatantFullMode then
-		cam.CFrame = CFrame.lookAt(cam.CFrame.Position, closestHead.Position)
+	local firing = UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+
+	if closestBlatantHead and not cursorFree and State.Blatant.BlatantFullMode then
+		cam.CFrame = CFrame.lookAt(cam.CFrame.Position, closestBlatantHead.Position)
+	elseif closestSilentPart and not cursorFree and firing and State.SilentAim.Enabled then
+		local chance = math.clamp(tonumber(State.SilentAim.HitChance) or 100, 0, 100)
+		if math.random(1, 100) <= chance then
+			local targetCF = CFrame.lookAt(cam.CFrame.Position, closestSilentPart.Position)
+			cam.CFrame = cam.CFrame:Lerp(targetCF, 0.35)
+		end
 	end
 end)
 
@@ -969,7 +908,6 @@ task.defer(function()
 	if autoName and loadConfig(autoName) then
 		SelectedConfigName = autoName
 		syncUIWithState()
-		if State.SilentAim.Enabled then ensureSilentAimHook() end
 	end
 	refreshDropdown(SelectedConfigName)
 end)
