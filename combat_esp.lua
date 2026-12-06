@@ -1,5 +1,5 @@
 -- ============================================================================
--- SCRIPT PRINCIPAL FLUENT : lpl | Fearless Contract
+-- COMBAT ESP : lpl | Fearless Contract (Local Workspace Config + Clean FOV)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -7,13 +7,26 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
 
-local REPO_RAW_BASE = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main"
+-- Accès direct à l'environnement E/S (Potassium / globals / _G / getgenv)
+local GLOBAL_IO = {
+	writefile = writefile,
+	readfile = readfile,
+	isfile = isfile,
+	makefolder = makefolder,
+	isfolder = isfolder,
+	listfiles = listfiles,
+	delfile = delfile,
+}
 
 local function getIOFunc(name)
+	if type(GLOBAL_IO[name]) == "function" then
+		return GLOBAL_IO[name]
+	end
 	if type(_G) == "table" and type(_G[name]) == "function" then
 		return _G[name]
 	end
@@ -23,58 +36,216 @@ local function getIOFunc(name)
 	return nil
 end
 
-local function loadWorkspaceModule()
-	if g and type(g.lpl_WorkspaceModule) == "table" then
-		return g.lpl_WorkspaceModule
-	end
+-- Module Workspace local (aucune dépendance GitHub obligatoire)
+local LocalWorkspace = {}
+LocalWorkspace.__index = LocalWorkspace
 
-	local fnIsFile = getIOFunc("isfile")
-	local fnReadFile = getIOFunc("readfile")
-	if type(fnIsFile) == "function" and type(fnReadFile) == "function" then
-		for _, localPath in ipairs({ "WorkspaceModule.lua", "lpl_combat_configs/WorkspaceModule.lua" }) do
-			local okEx, exists = pcall(fnIsFile, localPath)
-			if okEx and exists then
-				local okR, src = pcall(fnReadFile, localPath)
-				if okR and type(src) == "string" and src ~= "" then
-					local fn = loadstring(src)
-					if type(fn) == "function" then
-						local okM, mod = pcall(fn)
-						if okM and type(mod) == "table" then
-							if g then g.lpl_WorkspaceModule = mod end
-							return mod
-						end
-					end
+local function sanitizeCfgName(n)
+	local clean = tostring(n or "")
+		:gsub("^%s+", "")
+		:gsub("%s+$", "")
+		:gsub("[^%w_%-]", "_")
+	return clean ~= "" and clean or "default"
+end
+
+local function serializeValue(val)
+	local t = typeof(val)
+	if t == "Color3" then
+		return { __type = "Color3", r = val.R, g = val.G, b = val.B }
+	elseif t == "EnumItem" then
+		return { __type = "EnumItem", enum = tostring(val.EnumType), name = val.Name }
+	elseif type(val) == "table" then
+		local copy = {}
+		for k, v in pairs(val) do
+			copy[k] = serializeValue(v)
+		end
+		return copy
+	end
+	return val
+end
+
+local function deserializeValue(val)
+	if type(val) == "table" then
+		if val.__type == "Color3" then
+			return Color3.new(tonumber(val.r) or 1, tonumber(val.g) or 1, tonumber(val.b) or 1)
+		elseif val.__type == "EnumItem" then
+			local enumObj = Enum[val.enum]
+			if enumObj and enumObj[val.name] then
+				return enumObj[val.name]
+			end
+		end
+		local copy = {}
+		for k, v in pairs(val) do
+			copy[k] = deserializeValue(v)
+		end
+		return copy
+	end
+	return val
+end
+
+function LocalWorkspace.new(rootFolder)
+	local self = setmetatable({}, LocalWorkspace)
+	self.Root = rootFolder or "lpl_combat_configs"
+	self.ConfigsDir = self.Root .. "/combat_configs"
+	self.AutoloadFile = self.Root .. "/combat_autoload.json"
+	self.Providers = {}
+	self:EnsureDirs()
+	return self
+end
+
+function LocalWorkspace:EnsureDirs()
+	local mk = getIOFunc("makefolder")
+	local isf = getIOFunc("isfolder")
+	if type(mk) == "function" and type(isf) == "function" then
+		pcall(function()
+			if not isf(self.Root) then mk(self.Root) end
+		end)
+		pcall(function()
+			if not isf(self.ConfigsDir) then mk(self.ConfigsDir) end
+		end)
+	end
+end
+
+function LocalWorkspace:GetConfigPath(name)
+	return self.ConfigsDir .. "/" .. sanitizeCfgName(name) .. ".json"
+end
+
+function LocalWorkspace:Exists(name)
+	local isf = getIOFunc("isfile")
+	if type(isf) ~= "function" then return false end
+	local ok, res = pcall(isf, self:GetConfigPath(name))
+	return ok and res == true
+end
+
+function LocalWorkspace:Register(key, getter, setter)
+	self.Providers[key] = { Get = getter, Set = setter }
+end
+
+function LocalWorkspace:List()
+	self:EnsureDirs()
+	local names, seen = {}, {}
+	local lf = getIOFunc("listfiles")
+	if type(lf) == "function" then
+		local ok, files = pcall(lf, self.ConfigsDir)
+		if ok and type(files) == "table" then
+			for _, filePath in ipairs(files) do
+				local base = tostring(filePath):match("([^/\\]+)%.json$")
+				if base and base ~= "" and not seen[base] then
+					seen[base] = true
+					table.insert(names, base)
 				end
 			end
 		end
 	end
+	table.sort(names)
+	if #names == 0 then
+		table.insert(names, "default")
+	end
+	return names
+end
 
-	local okHttp, raw = pcall(function()
-		return game:HttpGet(REPO_RAW_BASE .. "/WorkspaceModule.lua?t=" .. tostring(os.time()))
-	end)
-	if okHttp and type(raw) == "string" and raw ~= "" then
-		local fn = loadstring(raw)
-		if type(fn) == "function" then
-			local okM, mod = pcall(fn)
-			if okM and type(mod) == "table" then
-				if g then g.lpl_WorkspaceModule = mod end
-				return mod
-			end
+function LocalWorkspace:Overwrite(name)
+	local wf = getIOFunc("writefile")
+	if type(wf) ~= "function" then
+		return false, "writefile indisponible"
+	end
+	self:EnsureDirs()
+	local target = sanitizeCfgName(name)
+	local payload = {}
+	for key, item in pairs(self.Providers) do
+		local ok, val = pcall(item.Get)
+		if ok then
+			payload[key] = serializeValue(val)
 		end
 	end
+	local okEnc, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
+	if not okEnc or type(encoded) ~= "string" then
+		return false, "Erreur JSONEncode"
+	end
+	local okW, errW = pcall(wf, self:GetConfigPath(target), encoded)
+	if not okW then
+		return false, tostring(errW)
+	end
+	return true, target
+end
 
+function LocalWorkspace:Create(name)
+	local target = sanitizeCfgName(name)
+	if self:Exists(target) then
+		return false, "Config déjà existante : " .. target
+	end
+	return self:Overwrite(target)
+end
+
+function LocalWorkspace:Load(name)
+	local isf = getIOFunc("isfile")
+	local rf = getIOFunc("readfile")
+	if type(isf) ~= "function" or type(rf) ~= "function" then
+		return false
+	end
+	self:EnsureDirs()
+	local target = sanitizeCfgName(name)
+	local path = self:GetConfigPath(target)
+	if not self:Exists(target) then
+		return false
+	end
+	local okR, raw = pcall(rf, path)
+	if not okR or type(raw) ~= "string" or raw == "" then
+		return false
+	end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not okD or type(decoded) ~= "table" then
+		return false
+	end
+	for key, rawVal in pairs(decoded) do
+		local item = self.Providers[key]
+		if item and type(item.Set) == "function" then
+			pcall(item.Set, deserializeValue(rawVal))
+		end
+	end
+	return true
+end
+
+function LocalWorkspace:GetAutoload()
+	local isf = getIOFunc("isfile")
+	local rf = getIOFunc("readfile")
+	if type(isf) ~= "function" or type(rf) ~= "function" then
+		return nil
+	end
+	local okEx, exists = pcall(isf, self.AutoloadFile)
+	if not okEx or not exists then
+		return nil
+	end
+	local okR, raw = pcall(rf, self.AutoloadFile)
+	if not okR or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if okD and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
+		return sanitizeCfgName(decoded.name)
+	end
 	return nil
 end
 
-local WorkspaceModule = loadWorkspaceModule()
-if not WorkspaceModule then
-	warn("[lpl | Fearless Contract] Impossible de charger WorkspaceModule.")
-	return
+function LocalWorkspace:SetAutoload(name)
+	local wf = getIOFunc("writefile")
+	if type(wf) ~= "function" then
+		return false
+	end
+	self:EnsureDirs()
+	local target = sanitizeCfgName(name)
+	local okSave = self:Overwrite(target)
+	if not okSave then
+		return false
+	end
+	local okW = pcall(wf, self.AutoloadFile, HttpService:JSONEncode({ name = target }))
+	return okW
 end
 
-local Workspace = WorkspaceModule.new("lpl_combat_configs")
+local Workspace = LocalWorkspace.new("lpl_combat_configs")
 if g then g.lpl_CombatWorkspace = Workspace end
 
+-- Chargement Fluent UI
 local function loadFluent()
 	local urls = {
 		"https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua",
@@ -159,11 +330,6 @@ local function notify(msg)
 	end)
 end
 
-local function sanitizeCfgName(n)
-	local clean = tostring(n or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
-	return clean ~= "" and clean or "default"
-end
-
 -- Auto Wall
 local AutoWallPart = nil
 
@@ -206,7 +372,7 @@ local function updateAutoWall()
 	wall.CFrame = root.CFrame * CFrame.new(0, 1.5, -5)
 end
 
--- Aimbot UI
+-- UI Aimbot
 Tabs.Aimbot:AddToggle("AimbotEnabled", {
 	Title = "Enable Aimbot",
 	Default = State.Aimbot.Enabled,
@@ -235,7 +401,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- Blatant UI
+-- UI Blatant
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Auto-Fire + Silent)",
 	Default = State.Blatant.BlatantFullMode,
@@ -260,7 +426,7 @@ Tabs.Blatant:AddSlider("BlatantFOV", {
 	Callback = function(v) State.Blatant.BlatantFOV = v end,
 })
 
--- ESP UI
+-- UI ESP
 Tabs.ESP:AddToggle("ESPEnabled", {
 	Title = "Enable ESP",
 	Default = State.ESP.Enabled,
@@ -287,7 +453,7 @@ Tabs.ESP:AddToggle("ESPTeamCheck", {
 	Callback = function(v) State.ESP.TeamCheck = v end,
 })
 
--- Skins UI
+-- UI Skins
 Tabs.Skins:AddToggle("SkinsEnabled", {
 	Title = "Enable Skins",
 	Default = State.Skins.Enabled,
@@ -333,17 +499,9 @@ local function syncUIWithState()
 	end
 end
 
--- Enregistrement de State dans WorkspaceModule
+-- Enregistrement des sections dans LocalWorkspace
 Workspace:Register("Aimbot", function()
-	return {
-		Enabled = State.Aimbot.Enabled,
-		ShowFOV = State.Aimbot.ShowFOV,
-		FOVRadius = State.Aimbot.FOVRadius,
-		Smoothness = State.Aimbot.Smoothness,
-		TeamCheck = State.Aimbot.TeamCheck,
-		HoldKey = State.Aimbot.HoldKey,
-		FOVColor = State.Aimbot.FOVColor,
-	}
+	return State.Aimbot
 end, function(v)
 	if type(v) == "table" then
 		if type(v.Enabled) == "boolean" then State.Aimbot.Enabled = v.Enabled end
@@ -357,12 +515,7 @@ end, function(v)
 end)
 
 Workspace:Register("Blatant", function()
-	return {
-		BlatantFullMode = State.Blatant.BlatantFullMode,
-		AutoWall = State.Blatant.AutoWall,
-		BlatantFOV = State.Blatant.BlatantFOV,
-		SilentAimHeadOnly = State.Blatant.SilentAimHeadOnly,
-	}
+	return State.Blatant
 end, function(v)
 	if type(v) == "table" then
 		if type(v.BlatantFullMode) == "boolean" then State.Blatant.BlatantFullMode = v.BlatantFullMode end
@@ -373,14 +526,7 @@ end, function(v)
 end)
 
 Workspace:Register("ESP", function()
-	return {
-		Enabled = State.ESP.Enabled,
-		ShowBoxes = State.ESP.ShowBoxes,
-		ShowNames = State.ESP.ShowNames,
-		ShowDistance = State.ESP.ShowDistance,
-		TeamCheck = State.ESP.TeamCheck,
-		ESPColor = State.ESP.ESPColor,
-	}
+	return State.ESP
 end, function(v)
 	if type(v) == "table" then
 		if type(v.Enabled) == "boolean" then State.ESP.Enabled = v.Enabled end
@@ -393,10 +539,7 @@ end, function(v)
 end)
 
 Workspace:Register("Skins", function()
-	return {
-		Enabled = State.Skins.Enabled,
-		SelectedSkin = State.Skins.SelectedSkin,
-	}
+	return State.Skins
 end, function(v)
 	if type(v) == "table" then
 		if type(v.Enabled) == "boolean" then State.Skins.Enabled = v.Enabled end
@@ -404,19 +547,15 @@ end, function(v)
 	end
 end)
 
--- Config UI (WorkspaceModule)
+-- UI Config (Local Workspace)
 local AutoloadParagraph = Tabs.Config:AddParagraph({
-	Title = "Workspace & Autoload",
-	Content = "Workspace: " .. Workspace.ConfigsDir .. "\nAutoload: none",
+	Title = "Local Workspace & Autoload",
+	Content = "Folder: " .. Workspace.ConfigsDir .. "\nAutoload: none",
 })
 
 local function refreshAutoloadStatus()
 	local autoCfg = Workspace:GetAutoload()
-	local txt = string.format(
-		"Workspace: %s\nAutoload: %s",
-		Workspace.ConfigsDir,
-		autoCfg and autoCfg or "none"
-	)
+	local txt = string.format("Folder: %s\nAutoload: %s", Workspace.ConfigsDir, autoCfg or "none")
 	pcall(function()
 		AutoloadParagraph:SetDesc(txt)
 	end)
@@ -456,10 +595,9 @@ ConfigDropdown = Tabs.Config:AddDropdown("ConfigListDropdown", {
 		if v and tostring(v) ~= "" then
 			local clean = sanitizeCfgName(v)
 			SelectedConfigName = clean
-			local ok = Workspace:Load(clean)
-			if ok then
+			if Workspace:Load(clean) then
 				syncUIWithState()
-				notify("Loaded config : " .. clean)
+				notify("Loaded : " .. clean)
 			end
 		end
 	end,
@@ -472,11 +610,7 @@ Tabs.Config:AddButton({
 		SelectedConfigName = target
 		local ok, msg = Workspace:Create(target)
 		refreshDropdown(target)
-		if ok then
-			notify("Created config : " .. target)
-		else
-			notify(msg)
-		end
+		notify(ok and ("Created : " .. target) or msg)
 	end,
 })
 
@@ -487,11 +621,7 @@ Tabs.Config:AddButton({
 		SelectedConfigName = target
 		local ok, msg = Workspace:Overwrite(target)
 		refreshDropdown(target)
-		if ok then
-			notify("Overwritten config : " .. target)
-		else
-			notify(msg)
-		end
+		notify(ok and ("Overwritten : " .. target) or msg)
 	end,
 })
 
@@ -510,14 +640,11 @@ Tabs.Config:AddButton({
 		SelectedConfigName = target
 		local ok = Workspace:SetAutoload(target)
 		refreshDropdown(target)
-		if ok then
-			notify("Autoload set & saved : " .. target)
-		else
-			notify("Erreur lors de l'enregistrement de l'Autoload")
-		end
+		notify(ok and ("Autoload set : " .. target) or "Erreur Autoload")
 	end,
 })
 
+-- Combat / ESP / FOV
 local isUnloaded = false
 local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
@@ -709,7 +836,7 @@ if g then
 	g.lpl_FearlessCombatCleanup = UnloadScript
 end
 
--- Détecte la fermeture de la fenêtre Fluent (croix X ou destruction du ScreenGui)
+-- Détection fermeture fenêtre Fluent
 task.spawn(function()
 	local gui = Window and (Window.Instance or Window.Root or Window.ScreenGui)
 	if typeof(gui) == "Instance" then
