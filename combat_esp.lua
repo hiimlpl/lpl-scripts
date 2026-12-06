@@ -12,6 +12,30 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
 
+local WORKSPACE_URL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/workspace.lua"
+
+local function loadWorkspaceModule()
+	local sep = string.find(WORKSPACE_URL, "?", 1, true) and "&" or "?"
+	local okGet, src = pcall(function()
+		return game:HttpGet(WORKSPACE_URL .. sep .. "t=" .. tostring(os.time()))
+	end)
+	if not okGet or type(src) ~= "string" or #src == 0 then
+		warn("[lpl | Fearless Contract] Échec HttpGet workspace.lua : " .. tostring(src))
+		return nil
+	end
+	local fn, syntaxErr = loadstring(src)
+	if type(fn) ~= "function" then
+		warn("[lpl | Fearless Contract] Erreur compilation workspace.lua : " .. tostring(syntaxErr))
+		return nil
+	end
+	local okExec, mod = pcall(fn)
+	if not okExec or type(mod) ~= "table" then
+		warn("[lpl | Fearless Contract] Erreur exécution workspace.lua : " .. tostring(mod))
+		return nil
+	end
+	return mod
+end
+
 local function loadFluent()
     local urls = {
         "https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua",
