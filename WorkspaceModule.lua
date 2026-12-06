@@ -6,7 +6,20 @@ local HttpService = game:GetService("HttpService")
 local WorkspaceModule = {}
 WorkspaceModule.__index = WorkspaceModule
 
+local GLOBAL_IO = {
+	writefile = writefile,
+	readfile = readfile,
+	isfile = isfile,
+	makefolder = makefolder,
+	isfolder = isfolder,
+	listfiles = listfiles,
+	delfile = delfile,
+}
+
 local function getIOFunc(name: string)
+	if type(GLOBAL_IO[name]) == "function" then
+		return GLOBAL_IO[name]
+	end
 	if type(_G) == "table" and type(_G[name]) == "function" then
 		return _G[name]
 	end
@@ -17,12 +30,6 @@ local function getIOFunc(name: string)
 		end
 	end
 	return nil
-end
-
-local function hasFileIO(): boolean
-	return type(getIOFunc("writefile")) == "function"
-		and type(getIOFunc("readfile")) == "function"
-		and type(getIOFunc("isfile")) == "function"
 end
 
 local function ensureFolder(path: string)
