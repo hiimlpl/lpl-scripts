@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Auto-Clear Instance + Base Blatant)
+-- COMBAT ESP : lpl | Fearless Contract (Infinite Re-Exec Fix + Base Blatant)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -12,7 +12,7 @@ local TeleportService = game:GetService("TeleportService")
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
 
--- Auto-clear d'une instance précédente avant de réinitialiser
+-- 1. Nettoyage immédiat de toute exécution précédente (re-exec ou changement d'instance)
 if g then
 	pcall(function()
 		if type(g.lpl_FearlessCombatCleanup) == "function" then
@@ -22,6 +22,10 @@ if g then
 		end
 	end)
 end
+
+local InstanceId = tostring(os.clock()) .. "_" .. tostring(math.random(100000, 999999))
+local isUnloaded = false
+local Connections = {}
 
 local ConfigDirs = {
 	Root = "lpl_combat_configs",
@@ -516,8 +520,6 @@ Tabs.Config:AddButton({
 })
 
 -- Combat / Wall Check / ESP / FOV
-local isUnloaded = false
-local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
 
 local function destroyDrawingObj(obj)
@@ -606,27 +608,43 @@ local function getClosestTargetInFOV(maxDist, headOnly)
 	return best
 end
 
-local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
-local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
-if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
+-- Enregistrement de l'instance active pour le hook unique
+if g then
+	g.lpl_CurrentInstanceId = InstanceId
+	g.lpl_CurrentState = State
+	g.lpl_GetClosestTarget = getClosestTargetInFOV
+	g.lpl_IsVisible = IsVisible
+end
+
+-- Hook FireServer unique qui lit dynamiquement l'instance active (jamais bloquant)
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
 	if g then g.lpl_FluentFireHooked = true end
 	local oldNamecall
 	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
 		local method = getnamecallmethod()
-		if not isUnloaded and State.Blatant.BlatantFullMode and self == fireRemote and (method == "FireServer" or method == "fireServer") then
-			local args = { ... }
-			local payload = args[1]
-			if type(payload) == "table" and typeof(payload.aimDir) == "Vector3" then
-				local cam = GetCamera()
-				local origin = (typeof(payload.origin) == "Vector3") and payload.origin or (cam and cam.CFrame.Position or Vector3.zero)
-				local targetPart = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
-				if targetPart and IsVisible(origin, targetPart, targetPart.Parent) then
-					local delta = targetPart.Position - origin
-					if delta.Magnitude > 1e-4 then
-						local newPayload = table.clone(payload)
-						newPayload.aimDir = delta.Unit
-						args[1] = newPayload
-						return oldNamecall(self, unpack(args))
+		if g and g.lpl_CurrentInstanceId and g.lpl_CurrentState and (method == "FireServer" or method == "fireServer") then
+			local activeState = g.lpl_CurrentState
+			local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+			local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
+			if activeState.Blatant and activeState.Blatant.BlatantFullMode and fireRemote and self == fireRemote then
+				local args = { ... }
+				local payload = args[1]
+				if type(payload) == "table" and typeof(payload.aimDir) == "Vector3" then
+					local cam = workspace.CurrentCamera
+					local origin = (typeof(payload.origin) == "Vector3") and payload.origin or (cam and cam.CFrame.Position or Vector3.zero)
+					local getTargetFn = g.lpl_GetClosestTarget
+					local visFn = g.lpl_IsVisible
+					if type(getTargetFn) == "function" and type(visFn) == "function" then
+						local targetPart = getTargetFn(activeState.Blatant.BlatantFOV, activeState.Blatant.SilentAimHeadOnly)
+						if targetPart and visFn(origin, targetPart, targetPart.Parent) then
+							local delta = targetPart.Position - origin
+							if delta.Magnitude > 1e-4 then
+								local newPayload = table.clone(payload)
+								newPayload.aimDir = delta.Unit
+								args[1] = newPayload
+								return oldNamecall(self, unpack(args))
+							end
+						end
 					end
 				end
 			end
@@ -698,7 +716,11 @@ local function UnloadScript()
 	destroyDrawingObj(fovCircle)
 	fovCircle = nil
 
-	if g then
+	if g and g.lpl_CurrentInstanceId == InstanceId then
+		g.lpl_CurrentInstanceId = nil
+		g.lpl_CurrentState = nil
+		g.lpl_GetClosestTarget = nil
+		g.lpl_IsVisible = nil
 		if g.lpl_ActiveFOVCircle then
 			destroyDrawingObj(g.lpl_ActiveFOVCircle)
 		end
