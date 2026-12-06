@@ -1,12 +1,14 @@
 -- ============================================================================
--- LOADER : lpl | Fearless Contract
+-- LOADER : lpl | Fearless Contract (Repo + Cleanup)
 -- ============================================================================
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 local RunService = game:GetService("RunService")
 
 local g = (type(getgenv) == "function") and getgenv() or nil
-local COMBAT_ESP_URL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/combat_esp.lua"
+local REPO_RAW_BASE = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main"
+local COMBAT_ESP_URL = REPO_RAW_BASE .. "/combat_esp.lua"
+local REPO_AUTOLOAD_URL = REPO_RAW_BASE .. "/configs/autoload.json"
 
 local ConfigDirs = {
     Root = "lpl_combat_configs",
@@ -17,13 +19,11 @@ local ConfigDirs = {
 local function removeDrawingSafe(obj)
     if not obj then return end
     pcall(function()
-        if typeof(obj) == "table" or type(obj) == "userdata" then
-            pcall(function() obj.Visible = false end)
-            if type(obj.Remove) == "function" then
-                obj:Remove()
-            elseif type(obj.Destroy) == "function" then
-                obj:Destroy()
-            end
+        pcall(function() obj.Visible = false end)
+        if type(obj.Remove) == "function" then
+            obj:Remove()
+        elseif type(obj.Destroy) == "function" then
+            obj:Destroy()
         end
     end)
 end
@@ -70,22 +70,14 @@ local function cleanupOldSession()
     end
 
     local roots = {}
-    pcall(function()
-        table.insert(roots, game:GetService("CoreGui"))
-    end)
-
+    pcall(function() table.insert(roots, game:GetService("CoreGui")) end)
     local lp = Players.LocalPlayer
     local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-    if pg then
-        table.insert(roots, pg)
-    end
-
+    if pg then table.insert(roots, pg) end
     if type(gethui) == "function" then
         pcall(function()
             local hui = gethui()
-            if hui then
-                table.insert(roots, hui)
-            end
+            if hui then table.insert(roots, hui) end
         end)
     end
 
@@ -110,9 +102,7 @@ local function cleanupOldSession()
                     end
 
                     if isTarget then
-                        pcall(function()
-                            child:Destroy()
-                        end)
+                        pcall(function() child:Destroy() end)
                     end
                 end
             end
@@ -121,33 +111,30 @@ local function cleanupOldSession()
 end
 
 local function loadAutoloadConfigName()
-    if type(makefolder) == "function" and type(isfolder) == "function" then
-        for _, dir in ipairs({ ConfigDirs.Root, ConfigDirs.Configs }) do
-            pcall(function()
-                if not isfolder(dir) then
-                    makefolder(dir)
-                end
-            end)
+    local okHttp, rawRemote = pcall(function()
+        return game:HttpGet(REPO_AUTOLOAD_URL .. "?t=" .. tostring(os.time()))
+    end)
+    if okHttp and type(rawRemote) == "string" and rawRemote ~= "" then
+        local okDec, dec = pcall(function()
+            return HttpService:JSONDecode(rawRemote)
+        end)
+        if okDec and type(dec) == "table" and type(dec.name) == "string" and dec.name ~= "" then
+            return dec.name
         end
     end
 
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil
-    end
-
-    local exists = false
-    pcall(function()
-        exists = isfile(ConfigDirs.Autoload)
-    end)
-
-    if exists then
-        local okRead, raw = pcall(readfile, ConfigDirs.Autoload)
-        if okRead and type(raw) == "string" and raw ~= "" then
-            local okDecode, decoded = pcall(function()
-                return HttpService:JSONDecode(raw)
-            end)
-            if okDecode and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
-                return decoded.name
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local exists = false
+        pcall(function() exists = isfile(ConfigDirs.Autoload) end)
+        if exists then
+            local okRead, raw = pcall(readfile, ConfigDirs.Autoload)
+            if okRead and type(raw) == "string" and raw ~= "" then
+                local okDecode, decoded = pcall(function()
+                    return HttpService:JSONDecode(raw)
+                end)
+                if okDecode and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
+                    return decoded.name
+                end
             end
         end
     end
@@ -163,11 +150,8 @@ if g then
     g.lpl_ActiveAutoloadConfig = autoloadName
 end
 
-local sep = string.find(COMBAT_ESP_URL, "?", 1, true) and "&" or "?"
-local requestUrl = COMBAT_ESP_URL .. sep .. "t=" .. tostring(os.time())
-
 local okGet, source = pcall(function()
-    return game:HttpGet(requestUrl)
+    return game:HttpGet(COMBAT_ESP_URL .. "?t=" .. tostring(os.time()))
 end)
 
 if not okGet or type(source) ~= "string" or #source == 0 then
