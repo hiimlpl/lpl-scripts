@@ -1,7 +1,7 @@
 -- ============================================================================
--- COMBAT / ESP HUB : lpl | Fearless Contract (Linoria + Loader + Silent Toggle)
+-- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Silent Aim)
 -- ============================================================================
-local LoaderArgs = ...
+local HubContext = ...
 local g = (type(getgenv) == "function") and getgenv() or nil
 
 local Players = game:GetService("Players")
@@ -15,6 +15,9 @@ local LocalPlayer = Players.LocalPlayer
 local function GetCamera()
 	return workspace.CurrentCamera
 end
+
+local Workspace = type(HubContext) == "table" and HubContext.Workspace or nil
+local ConfigSystem = type(HubContext) == "table" and HubContext.ConfigSystem or nil
 
 local isUnloadingAll = false
 local isUnloaded = false
@@ -101,74 +104,7 @@ local function cleanupLegacyGlobals()
 	end
 end
 
-local ConfigDirs = {
-	Root = (type(LoaderArgs) == "table" and LoaderArgs.RootDir) or "lpl_combat_configs",
-	Configs = (type(LoaderArgs) == "table" and LoaderArgs.ConfigsDir) or "lpl_combat_configs/combat_configs",
-	Autoload = (type(LoaderArgs) == "table" and LoaderArgs.AutoloadFile) or "lpl_combat_configs/combat_autoload.json",
-}
-
-local function ensureDirs()
-	if type(makefolder) == "function" and type(isfolder) == "function" then
-		pcall(function()
-			if not isfolder(ConfigDirs.Root) then makefolder(ConfigDirs.Root) end
-		end)
-		pcall(function()
-			if not isfolder(ConfigDirs.Configs) then makefolder(ConfigDirs.Configs) end
-		end)
-	end
-end
-
-local function sanitizeCfgName(n)
-	local clean = tostring(n or "")
-		:gsub("^%s+", "")
-		:gsub("%s+$", "")
-		:gsub("[^%w_%-]", "_")
-	return clean ~= "" and clean or "default"
-end
-
-local function getCfgPath(name)
-	return ConfigDirs.Configs .. "/" .. sanitizeCfgName(name) .. ".json"
-end
-
-local function serializeValue(val)
-	local t = typeof(val)
-	if t == "Color3" then
-		return { __type = "Color3", r = val.R, g = val.G, b = val.B }
-	elseif t == "EnumItem" then
-		return { __type = "EnumItem", enum = tostring(val.EnumType), name = val.Name }
-	elseif type(val) == "table" then
-		local copy = {}
-		for k, v in pairs(val) do
-			copy[k] = serializeValue(v)
-		end
-		return copy
-	end
-	return val
-end
-
-local function deserializeValue(val)
-	if type(val) == "table" then
-		if val.__type == "Color3" then
-			return Color3.new(tonumber(val.r) or 1, tonumber(val.g) or 1, tonumber(val.b) or 1)
-		elseif val.__type == "EnumItem" then
-			local enumObj = Enum[val.enum]
-			if enumObj and enumObj[val.name] then
-				return enumObj[val.name]
-			end
-		end
-		local copy = {}
-		for k, v in pairs(val) do
-			copy[k] = deserializeValue(v)
-		end
-		return copy
-	end
-	return val
-end
-
 local function loadLinoria()
-	if type(LoaderArgs) == "table" and type(LoaderArgs.Library) == "table" then
-		return LoaderArgs.Library
-	end
 	local urls = {
 		"https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/Library.lua",
 		"https://raw.githubusercontent.com/mstudio45/LinoriaLib/main/Library.lua",
@@ -191,7 +127,7 @@ if not Library then
 end
 
 local Window = Library:CreateWindow({
-	Title = (type(LoaderArgs) == "table" and LoaderArgs.Title) or "lpl | Fearless Contract",
+	Title = (type(HubContext) == "table" and HubContext.Title) or "lpl | Fearless Contract",
 	Center = true,
 	AutoShow = true,
 	TabPadding = 8,
@@ -218,8 +154,8 @@ local State = {
 	},
 	ESP = {
 		Enabled = true,
-		TeamCheck = true,
-		WallCheck = true,
+		TeamCheck = false,
+		WallCheck = false,
 		ShowBoxes = true,
 		ShowNames = true,
 		ShowDistance = true,
@@ -236,7 +172,6 @@ local function notify(msg)
 	end)
 end
 
--- Team Check & Wall Check
 local function IsTeammate(player)
 	if player == LocalPlayer then
 		return true
@@ -336,7 +271,6 @@ local function GetClosestSilentTarget(originPos)
 	return bestPart
 end
 
--- Hook Silent Aim installé à la demande uniquement (jamais installé tant que Silent Aim n'est pas activé)
 local silentHookInstalled = false
 local function ensureSilentAimHook()
 	if silentHookInstalled or (g and g.lpl_LinoriaSilentHookInstalled) then
@@ -391,7 +325,7 @@ local function ensureSilentAimHook()
 	end)
 end
 
--- UI Silent Aim Linoria
+-- UI Silent Aim
 local SilentBox = Tabs.SilentAim:AddLeftGroupbox("Silent Aim")
 local SilentEnabledToggle = SilentBox:AddToggle("SilentAimEnabled", {
 	Text = "Enable Silent Aim",
@@ -440,7 +374,7 @@ local SilentWallToggle = SilentBox:AddToggle("SilentAimWallCheck", {
 	Callback = function(v) State.SilentAim.WallCheck = v end,
 })
 
--- UI ESP Linoria
+-- UI ESP
 local ESPBoxGroup = Tabs.ESP:AddLeftGroupbox("ESP")
 local ESPEnabledToggle = ESPBoxGroup:AddToggle("ESPEnabled", {
 	Text = "Enable ESP",
@@ -558,7 +492,7 @@ ServerBox:AddButton({
 	Func = rejoinServer,
 })
 
--- Configs locales
+-- Config UI liée à ConfigSystem & Workspace
 local function syncUIWithState()
 	pcall(function()
 		if SilentEnabledToggle and SilentEnabledToggle.SetValue then SilentEnabledToggle:SetValue(State.SilentAim.Enabled) end
@@ -578,121 +512,20 @@ local function syncUIWithState()
 	end)
 end
 
-local function listConfigs()
-	ensureDirs()
-	local names, seen = {}, {}
-	if type(listfiles) == "function" then
-		local ok, files = pcall(listfiles, ConfigDirs.Configs)
-		if ok and type(files) == "table" then
-			for _, filePath in ipairs(files) do
-				local base = tostring(filePath):match("([^/\\]+)%.json$")
-				if base and base ~= "" and not seen[base] then
-					seen[base] = true
-					table.insert(names, base)
-				end
-			end
-		end
+local function sanitizeName(n)
+	if Workspace and type(Workspace.SanitizeName) == "function" then
+		return Workspace.SanitizeName(n)
 	end
-	table.sort(names)
-	if #names == 0 then
-		table.insert(names, "default")
-	end
-	return names
+	local clean = tostring(n or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
+	return clean ~= "" and clean or "default"
 end
 
-local function saveConfig(name, onlyIfMissing)
-	if type(writefile) ~= "function" then
-		return false, "writefile indisponible"
-	end
-	ensureDirs()
-	local target = sanitizeCfgName(name)
-	local path = getCfgPath(target)
-	if onlyIfMissing and type(isfile) == "function" then
-		local okEx, exists = pcall(isfile, path)
-		if okEx and exists then
-			return false, "Config déjà existante : " .. target
-		end
-	end
-	local payload = serializeValue(State)
-	local okEnc, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
-	if not okEnc or type(encoded) ~= "string" then
-		return false, "Erreur encodage JSON"
-	end
-	local okW, errW = pcall(writefile, path, encoded)
-	if not okW then
-		return false, tostring(errW)
-	end
-	return true, target
-end
-
-local function loadConfig(name)
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then
-		return false
-	end
-	local target = sanitizeCfgName(name)
-	local path = getCfgPath(target)
-	local okEx, exists = pcall(isfile, path)
-	if not okEx or not exists then
-		return false
-	end
-	local okR, raw = pcall(readfile, path)
-	if not okR or type(raw) ~= "string" or raw == "" then
-		return false
-	end
-	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not okD or type(decoded) ~= "table" then
-		return false
-	end
-	local restored = deserializeValue(decoded)
-	for secKey, secVal in pairs(restored) do
-		if type(State[secKey]) == "table" and type(secVal) == "table" then
-			for k, v in pairs(secVal) do
-				if State[secKey][k] ~= nil then
-					State[secKey][k] = v
-				end
-			end
-		end
-	end
-	return true
-end
-
-local function getAutoloadName()
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then
-		return nil
-	end
-	local okEx, exists = pcall(isfile, ConfigDirs.Autoload)
-	if not okEx or not exists then
-		return nil
-	end
-	local okR, raw = pcall(readfile, ConfigDirs.Autoload)
-	if not okR or type(raw) ~= "string" or raw == "" then
-		return nil
-	end
-	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if okD and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
-		return sanitizeCfgName(decoded.name)
-	end
-	return nil
-end
-
-local function setAutoloadName(name)
-	if type(writefile) ~= "function" then
-		return false
-	end
-	local target = sanitizeCfgName(name)
-	local okSave = saveConfig(target, false)
-	if not okSave then
-		return false
-	end
-	return pcall(writefile, ConfigDirs.Autoload, HttpService:JSONEncode({ name = target }))
-end
-
-local SelectedConfigName = getAutoloadName() or "default"
+local SelectedConfigName = (ConfigSystem and ConfigSystem.GetAutoloadName()) or "default"
 local ConfigBox = Tabs.Config:AddLeftGroupbox("Config")
 local AutoloadLabel = ConfigBox:AddLabel("Autoload: none")
 
 local function refreshAutoloadStatus()
-	local autoCfg = getAutoloadName()
+	local autoCfg = ConfigSystem and ConfigSystem.GetAutoloadName() or nil
 	pcall(function()
 		AutoloadLabel:SetText("Autoload: " .. (autoCfg or "none"))
 	end)
@@ -701,8 +534,8 @@ end
 local ConfigDropdown
 
 local function refreshDropdown(sel)
-	local vals = listConfigs()
-	local target = sel and sanitizeCfgName(sel) or SelectedConfigName
+	local vals = ConfigSystem and ConfigSystem.List() or { "default" }
+	local target = sel and sanitizeName(sel) or SelectedConfigName
 	pcall(function()
 		if ConfigDropdown and ConfigDropdown.SetValues then
 			ConfigDropdown:SetValues(vals)
@@ -722,21 +555,24 @@ ConfigBox:AddInput("ConfigNameInput", {
 	Tooltip = "Nom de la configuration",
 	Placeholder = "default",
 	Callback = function(txt)
-		SelectedConfigName = sanitizeCfgName(txt)
+		SelectedConfigName = sanitizeName(txt)
 	end,
 })
 
 ConfigDropdown = ConfigBox:AddDropdown("ConfigListDropdown", {
-	Values = listConfigs(),
+	Values = ConfigSystem and ConfigSystem.List() or { "default" },
 	Default = 1,
 	Multi = false,
 	Text = "Config list",
 	Callback = function(v)
 		if v and tostring(v) ~= "" then
-			local clean = sanitizeCfgName(v)
+			local clean = sanitizeName(v)
 			SelectedConfigName = clean
-			if loadConfig(clean) then
+			if ConfigSystem and ConfigSystem.Load(clean, State) then
 				syncUIWithState()
+				if State.SilentAim.Enabled then
+					ensureSilentAimHook()
+				end
 				notify("Loaded : " .. clean)
 			end
 		end
@@ -746,9 +582,12 @@ ConfigDropdown = ConfigBox:AddDropdown("ConfigListDropdown", {
 ConfigBox:AddButton({
 	Text = "Create Config",
 	Func = function()
-		local target = sanitizeCfgName(SelectedConfigName)
+		local target = sanitizeName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok, msg = saveConfig(target, true)
+		local ok, msg = false, "ConfigSystem indisponible"
+		if ConfigSystem then
+			ok, msg = ConfigSystem.Save(target, State, true)
+		end
 		refreshDropdown(target)
 		notify(ok and ("Created : " .. target) or msg)
 	end,
@@ -757,9 +596,12 @@ ConfigBox:AddButton({
 ConfigBox:AddButton({
 	Text = "Overwrite",
 	Func = function()
-		local target = sanitizeCfgName(SelectedConfigName)
+		local target = sanitizeName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok, msg = saveConfig(target, false)
+		local ok, msg = false, "ConfigSystem indisponible"
+		if ConfigSystem then
+			ok, msg = ConfigSystem.Save(target, State, false)
+		end
 		refreshDropdown(target)
 		notify(ok and ("Overwritten : " .. target) or msg)
 	end,
@@ -776,9 +618,9 @@ ConfigBox:AddButton({
 ConfigBox:AddButton({
 	Text = "Auto Load",
 	Func = function()
-		local target = sanitizeCfgName(SelectedConfigName)
+		local target = sanitizeName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok = setAutoloadName(target)
+		local ok = ConfigSystem and ConfigSystem.SetAutoloadName(target, State) or false
 		refreshDropdown(target)
 		notify(ok and ("Autoload set : " .. target) or "Erreur Autoload")
 	end,
@@ -883,7 +725,6 @@ local function UnloadAllVersions()
 	isUnloadingAll = false
 end
 
--- Nettoyage des anciennes versions avant d'activer cette instance
 if g then
 	if type(g.lpl_AllCleanups) == "table" then
 		local oldList = {}
@@ -1004,8 +845,8 @@ table.insert(Connections, RunService.RenderStepped:Connect(function()
 end))
 
 task.defer(function()
-	local autoName = getAutoloadName()
-	if autoName and loadConfig(autoName) then
+	local autoName = ConfigSystem and ConfigSystem.GetAutoloadName() or nil
+	if autoName and ConfigSystem and ConfigSystem.Load(autoName, State) then
 		SelectedConfigName = autoName
 		syncUIWithState()
 		if State.SilentAim.Enabled then
