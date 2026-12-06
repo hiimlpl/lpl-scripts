@@ -603,6 +603,29 @@ table.insert(Connections, RunService.Heartbeat:Connect(function()
     end
 end))
 
+local isUiHidden = false
+
+local function setUiVisible(visible)
+    isUiHidden = not visible
+    pcall(function()
+        if Window and Window.Root then
+            Window.Root.Enabled = visible
+        end
+    end)
+    pcall(function()
+        if Window and type(Window.Minimize) == "function" then
+            Window:Minimize(not visible)
+        end
+    end)
+end
+
+table.insert(Connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or isUnloaded then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        setUiVisible(isUiHidden)
+    end
+end))
+
 local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1.5
 fovCircle.Filled = false
