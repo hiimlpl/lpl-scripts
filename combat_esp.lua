@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Safe FireServer Clone + Wall Check)
+-- COMBAT ESP : lpl | Fearless Contract (Auto-Clear Instance + Base Blatant)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -7,9 +7,21 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
+
+-- Auto-clear d'une instance précédente avant de réinitialiser
+if g then
+	pcall(function()
+		if type(g.lpl_FearlessCombatCleanup) == "function" then
+			g.lpl_FearlessCombatCleanup()
+		elseif type(g.UniversalCombatCleanup) == "function" then
+			g.UniversalCombatCleanup()
+		end
+	end)
+end
 
 local ConfigDirs = {
 	Root = "lpl_combat_configs",
@@ -716,6 +728,27 @@ if g then
 	g.UniversalCombatCleanup = UnloadScript
 	g.lpl_FearlessCombatCleanup = UnloadScript
 end
+
+-- Auto-clear lors d'un leave / teleport / fermeture d'instance
+pcall(function()
+	game:BindToClose(function()
+		UnloadScript()
+	end)
+end)
+pcall(function()
+	if LocalPlayer and LocalPlayer.OnTeleport then
+		table.insert(Connections, LocalPlayer.OnTeleport:Connect(function()
+			UnloadScript()
+		end))
+	end
+end)
+pcall(function()
+	if TeleportService and TeleportService.LocalPlayerTeleportInitated then
+		table.insert(Connections, TeleportService.LocalPlayerTeleportInitated:Connect(function()
+			UnloadScript()
+		end))
+	end
+end)
 
 task.spawn(function()
 	local gui = Window and (Window.Instance or Window.Root or Window.ScreenGui)
