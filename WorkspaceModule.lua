@@ -99,6 +99,14 @@ function WorkspaceModule:GetConfigPath(name: string): string
 	return self.ConfigsDir .. "/" .. sanitizeName(name) .. ".json"
 end
 
+function WorkspaceModule:Exists(name: string): boolean
+	if not hasFileIO() then
+		return false
+	end
+	local fnIsFile = getIOFunc("isfile")
+	return type(fnIsFile) == "function" and pcall(fnIsFile, self:GetConfigPath(name)) and fnIsFile(self:GetConfigPath(name)) or false
+end
+
 function WorkspaceModule:Register(key: string, getter: () -> any, setter: (any) -> ())
 	assert(type(key) == "string" and key ~= "", "Clé invalide pour WorkspaceModule:Register")
 	self.Providers[key] = {
@@ -110,13 +118,15 @@ end
 function WorkspaceModule:List(): { string }
 	self:EnsureDirs()
 	local names = {}
+	local seen = {}
 	local fnListFiles = getIOFunc("listfiles")
 	if type(fnListFiles) == "function" then
 		local ok, files = pcall(fnListFiles, self.ConfigsDir)
 		if ok and type(files) == "table" then
 			for _, filePath in ipairs(files) do
 				local base = tostring(filePath):match("([^/\\]+)%.json$")
-				if base and base ~= "" then
+				if base and base ~= "" and not seen[base] then
+					seen[base] = true
 					table.insert(names, base)
 				end
 			end
@@ -129,6 +139,16 @@ function WorkspaceModule:List(): { string }
 	return names
 end
 
+-- Crée uniquement si la config n'existe pas déjà
+function WorkspaceModule:Create(name: string, extraData: { [string]: any }?): (boolean, string)
+	local target = sanitizeName(name)
+	if self:Exists(target) then
+		return false, "La config existe déjà : " .. target
+	end
+	return self:Overwrite(target, extraData)
+end
+
+-- Écrase (ou crée) la config avec les valeurs actuelles
 function WorkspaceModule:Overwrite(name: string, extraData: { [string]: any }?): (boolean, string)
 	if not hasFileIO() then
 		return false, "Système de fichiers indisponible"
