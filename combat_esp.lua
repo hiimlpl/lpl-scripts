@@ -1,11 +1,10 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Silent Aim Tab + Blatant + Config)
+-- COMBAT ESP : lpl | Fearless Contract (Zero HookMeta + Safe RenderStepped)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
@@ -13,9 +12,6 @@ local function GetCamera() return workspace.CurrentCamera end
 
 if g then
 	g.lpl_IsUnloaded = true
-	pcall(function()
-		RunService:UnbindFromRenderStep("lpl_FluentCombatESP")
-	end)
 	if type(g.lpl_ActiveConnections) == "table" then
 		for _, c in ipairs(g.lpl_ActiveConnections) do
 			pcall(function() c:Disconnect() end)
@@ -42,7 +38,6 @@ if g then
 	end
 end
 
-local InstanceId = tostring(os.clock()) .. "_" .. tostring(math.random(100000, 999999))
 local isUnloaded = false
 if g then g.lpl_IsUnloaded = false end
 local Connections = {}
@@ -585,7 +580,6 @@ Tabs.Config:AddButton({
 	end,
 })
 
--- Combat / Silent Aim / Wall Check / ESP / FOV
 if g then g.lpl_ActiveConnections = Connections end
 
 local function destroyDrawingObj(obj)
@@ -647,84 +641,6 @@ local function GetAimPoint()
 	return cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.new(0, 0)
 end
 
-local function getClosestSilentTarget(maxDist, partName, teamCheck)
-	local cam = GetCamera()
-	if not cam then return nil end
-	local center = GetAimPoint()
-	local best, bestD = nil, maxDist
-
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr == LocalPlayer or (teamCheck and IsTeammate(plr)) then continue end
-		local char = plr.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not char or not hum or hum.Health <= 0 then continue end
-		local part = char:FindFirstChild(partName) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
-		if not part then continue end
-		if not IsVisible(cam.CFrame.Position, part, char) then continue end
-
-		local sp, onScreen = cam:WorldToViewportPoint(part.Position)
-		if onScreen then
-			local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-			if d < bestD then
-				bestD = d
-				best = part
-			end
-		end
-	end
-	return best
-end
-
-if g then
-	g.lpl_CurrentInstanceId = InstanceId
-	g.lpl_CurrentState = State
-	g.lpl_GetSilentTarget = getClosestSilentTarget
-	g.lpl_IsVisible = IsVisible
-end
-
--- Hook FireServer unique sans jamais bloquer le tir ni la recharge
-if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
-	if g then g.lpl_FluentFireHooked = true end
-	local oldNamecall
-	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-		local method = getnamecallmethod()
-		if g and not g.lpl_IsUnloaded and g.lpl_CurrentState and (method == "FireServer" or method == "fireServer") then
-			local activeState = g.lpl_CurrentState
-			local silentCfg = activeState.SilentAim
-			local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
-			local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
-			if silentCfg and silentCfg.Enabled and fireRemote and self == fireRemote then
-				local chance = tonumber(silentCfg.HitChance) or 100
-				if math.random(1, 100) <= chance then
-					local getTargetFn = g.lpl_GetSilentTarget
-					local visFn = g.lpl_IsVisible
-					if type(getTargetFn) == "function" and type(visFn) == "function" then
-						local targetPart = getTargetFn(silentCfg.FOVRadius, silentCfg.TargetPart, silentCfg.TeamCheck)
-						if targetPart and visFn(workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position or Vector3.zero, targetPart, targetPart.Parent) then
-							local args = { ... }
-							local payload = args[1]
-							local cam = workspace.CurrentCamera
-							local origin = (type(payload) == "table" and typeof(payload.origin) == "Vector3") and payload.origin or (cam and cam.CFrame.Position or Vector3.zero)
-							local delta = targetPart.Position - origin
-							if delta.Magnitude > 1e-4 then
-								if type(payload) == "table" and typeof(payload.aimDir) == "Vector3" then
-									local newPayload = table.clone(payload)
-									newPayload.aimDir = delta.Unit
-									args[1] = newPayload
-									return oldNamecall(self, unpack(args))
-								elseif typeof(args[1]) == "Vector3" then
-									args[1] = delta.Unit
-									return oldNamecall(self, unpack(args))
-								end
-							end
-						end
-					end
-				end
-			end
-		end
-		return oldNamecall(self, ...)
-	end)
-end
-
 local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1.5
 fovCircle.Filled = false
@@ -769,15 +685,12 @@ table.insert(Connections, Players.PlayerRemoving:Connect(removeESP))
 local function UnloadScript()
 	if isUnloaded then return end
 	isUnloaded = true
-	if g and g.lpl_CurrentInstanceId == InstanceId then
-		g.lpl_IsUnloaded = true
-	end
+	if g then g.lpl_IsUnloaded = true end
 	State.Aimbot.Enabled = false
 	State.Aimbot.ShowFOV = false
 	State.SilentAim.Enabled = false
 	State.Blatant.BlatantFullMode = false
 
-	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
 	table.clear(Connections)
 
@@ -787,11 +700,7 @@ local function UnloadScript()
 	destroyDrawingObj(fovCircle)
 	fovCircle = nil
 
-	if g and g.lpl_CurrentInstanceId == InstanceId then
-		g.lpl_CurrentInstanceId = nil
-		g.lpl_CurrentState = nil
-		g.lpl_GetSilentTarget = nil
-		g.lpl_IsVisible = nil
+	if g then
 		g.lpl_ActiveFOVCircle = nil
 		g.lpl_ActiveESPObjects = nil
 		g.lpl_ActiveConnections = nil
@@ -805,11 +714,6 @@ local function UnloadScript()
 	pcall(function()
 		if Fluent and type(Fluent.Destroy) == "function" then
 			Fluent:Destroy()
-		end
-	end)
-	pcall(function()
-		if Window and Window.Instance then
-			Window.Instance:Destroy()
 		end
 	end)
 end
@@ -826,7 +730,7 @@ Tabs.Config:AddButton({
 	Func = UnloadScript,
 })
 
-RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Value + 1, function()
+table.insert(Connections, RunService.RenderStepped:Connect(function()
 	if isUnloaded or not fovCircle then
 		destroyDrawingObj(fovCircle)
 		return
@@ -848,8 +752,9 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 
 	local myChar = LocalPlayer.Character
 	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-	local closestHead = nil
+	local closestPart = nil
 	local shortest = activeFov
+	local partName = State.SilentAim.Enabled and State.SilentAim.TargetPart or "Head"
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr == LocalPlayer then continue end
@@ -899,15 +804,17 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 			end
 		end
 
+		local teamOk = not ((State.SilentAim.Enabled and State.SilentAim.TeamCheck and mate) or (State.Aimbot.TeamCheck and mate))
 		local canAim = State.Blatant.BlatantFullMode or State.Aimbot.Enabled
-		if canAim and alive and not (State.Aimbot.TeamCheck and mate) then
-			if IsVisible(cam.CFrame.Position, head, char) then
-				local sp, onScreen = cam:WorldToViewportPoint(head.Position)
+		if canAim and alive and teamOk then
+			local aimPart = char:FindFirstChild(partName) or head
+			if aimPart and IsVisible(cam.CFrame.Position, aimPart, char) then
+				local sp, onScreen = cam:WorldToViewportPoint(aimPart.Position)
 				if onScreen then
 					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
 					if d < shortest then
 						shortest = d
-						closestHead = head
+						closestPart = aimPart
 					end
 				end
 			end
@@ -915,12 +822,12 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 	end
 
 	local cursorFree = (UserInputService.MouseBehavior == Enum.MouseBehavior.Default)
-	if closestHead and not cursorFree and (State.Blatant.BlatantFullMode or (State.Aimbot.Enabled and UserInputService:IsKeyDown(State.Aimbot.HoldKey))) then
-		local targetCF = CFrame.lookAt(cam.CFrame.Position, closestHead.Position)
+	if closestPart and not cursorFree and (State.Blatant.BlatantFullMode or (State.Aimbot.Enabled and UserInputService:IsKeyDown(State.Aimbot.HoldKey))) then
+		local targetCF = CFrame.lookAt(cam.CFrame.Position, closestPart.Position)
 		local alpha = State.Blatant.BlatantFullMode and 1 or State.Aimbot.Smoothness
 		cam.CFrame = cam.CFrame:Lerp(targetCF, alpha)
 	end
-end)
+end))
 
 task.defer(function()
 	local autoName = getAutoloadName()
