@@ -7,7 +7,6 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
@@ -523,6 +522,18 @@ local isUnloaded = false
 local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
 
+local function destroyDrawingObj(obj)
+	if not obj then return end
+	pcall(function()
+		obj.Visible = false
+		if type(obj.Remove) == "function" then
+			obj:Remove()
+		elseif type(obj.Destroy) == "function" then
+			obj:Destroy()
+		end
+	end)
+end
+
 local function IsTeammate(player)
 	if player == LocalPlayer then return true end
 	if LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team then return true end
@@ -615,10 +626,16 @@ table.insert(Connections, RunService.Heartbeat:Connect(function()
 	end
 end))
 
+if g and g.lpl_ActiveFOVCircle then
+	destroyDrawingObj(g.lpl_ActiveFOVCircle)
+	g.lpl_ActiveFOVCircle = nil
+end
+
 local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1.5
 fovCircle.Filled = false
 fovCircle.NumSides = 64
+fovCircle.Visible = false
 if g then g.lpl_ActiveFOVCircle = fovCircle end
 
 local ESP_Objects = {}
@@ -645,18 +662,8 @@ end
 local function removeESP(plr)
 	local e = ESP_Objects[plr]
 	if e then
-		pcall(function()
-			if e.Box then
-				e.Box.Visible = false
-				e.Box:Remove()
-			end
-		end)
-		pcall(function()
-			if e.Text then
-				e.Text.Visible = false
-				e.Text:Remove()
-			end
-		end)
+		destroyDrawingObj(e.Box)
+		destroyDrawingObj(e.Text)
 		ESP_Objects[plr] = nil
 	end
 end
@@ -668,6 +675,9 @@ table.insert(Connections, Players.PlayerRemoving:Connect(removeESP))
 local function UnloadScript()
 	if isUnloaded then return end
 	isUnloaded = true
+	State.Aimbot.Enabled = false
+	State.Aimbot.ShowFOV = false
+	State.Blatant.BlatantFullMode = false
 	State.Blatant.AutoWall = false
 	destroyAutoWallPart()
 
@@ -678,14 +688,13 @@ local function UnloadScript()
 	for plr in pairs(ESP_Objects) do removeESP(plr) end
 	table.clear(ESP_Objects)
 
-	pcall(function()
-		if fovCircle then
-			fovCircle.Visible = false
-			fovCircle:Remove()
-		end
-	end)
+	destroyDrawingObj(fovCircle)
+	fovCircle = nil
 
 	if g then
+		if g.lpl_ActiveFOVCircle then
+			destroyDrawingObj(g.lpl_ActiveFOVCircle)
+		end
 		g.lpl_ActiveFOVCircle = nil
 		g.lpl_ActiveESPObjects = nil
 		g.lpl_ActiveConnections = nil
@@ -700,15 +709,38 @@ if g then
 	g.lpl_FearlessCombatCleanup = UnloadScript
 end
 
+-- Détecte la fermeture de la fenêtre Fluent (croix X ou destruction du ScreenGui)
+task.spawn(function()
+	local gui = Window and (Window.Instance or Window.Root or Window.ScreenGui)
+	if typeof(gui) == "Instance" then
+		local screenGui = gui:IsA("ScreenGui") and gui or gui:FindFirstAncestorOfClass("ScreenGui")
+		if screenGui then
+			table.insert(Connections, screenGui.Destroying:Connect(UnloadScript))
+			table.insert(Connections, screenGui:GetPropertyChangedSignal("Parent"):Connect(function()
+				if not screenGui.Parent then
+					UnloadScript()
+				end
+			end))
+		end
+	end
+end)
+
 Tabs.Config:AddButton({
 	Title = "Unload",
 	Func = UnloadScript,
 })
 
 RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Value + 1, function()
-	if isUnloaded then return end
+	if isUnloaded or not fovCircle then
+		destroyDrawingObj(fovCircle)
+		return
+	end
+
 	local cam = GetCamera()
-	if not cam then return end
+	if not cam then
+		fovCircle.Visible = false
+		return
+	end
 
 	local center = GetAimPoint()
 	local activeFov = State.Blatant.BlatantFullMode and State.Blatant.BlatantFOV or State.Aimbot.FOVRadius
