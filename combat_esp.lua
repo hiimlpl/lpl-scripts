@@ -12,29 +12,33 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
 
-local WORKSPACE_URL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/workspace.lua"
+local ConfigSystem = loadstring(readfile("ConfigSystem.lua"))()
 
-local function loadWorkspaceModule()
-	local sep = string.find(WORKSPACE_URL, "?", 1, true) and "&" or "?"
-	local okGet, src = pcall(function()
-		return game:HttpGet(WORKSPACE_URL .. sep .. "t=" .. tostring(os.time()))
-	end)
-	if not okGet or type(src) ~= "string" or #src == 0 then
-		warn("[lpl | Fearless Contract] Échec HttpGet workspace.lua : " .. tostring(src))
-		return nil
-	end
-	local fn, syntaxErr = loadstring(src)
-	if type(fn) ~= "function" then
-		warn("[lpl | Fearless Contract] Erreur compilation workspace.lua : " .. tostring(syntaxErr))
-		return nil
-	end
-	local okExec, mod = pcall(fn)
-	if not okExec or type(mod) ~= "table" then
-		warn("[lpl | Fearless Contract] Erreur exécution workspace.lua : " .. tostring(mod))
-		return nil
-	end
-	return mod
-end
+local cfg = ConfigSystem.new("Script_A", {
+	Enabled = false,
+	Speed = 100
+})
+
+-- 1. Auto Load au démarrage du script
+cfg:AutoLoad()
+
+-- 2. Créer une nouvelle config (échoue si elle existe déjà)
+cfg:Create("Farm_1")
+
+-- 3. Modifier des valeurs puis écraser (Overwrite) la config
+cfg:Set("Enabled", true)
+cfg:Set("Speed", 140)
+cfg:Overwrite("Farm_1")
+
+-- 4. Activer l'Auto Load sur cette config
+cfg:SetAutoLoad("Farm_1")
+
+-- 5. Rafraîchir la liste des configs (utile après ajout/suppression manuelle de fichiers)
+local availableConfigs = cfg:Refresh()
+
+-- 6. Basculer vers un autre workspace pour un autre script / mode
+cfg:SetWorkspace("Script_B")
+cfg:AutoLoad()
 
 local function loadFluent()
     local urls = {
