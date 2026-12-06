@@ -5,7 +5,6 @@ local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
@@ -231,7 +230,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 
 -- UI Blatant
 Tabs.Blatant:AddToggle("BlatantFullMode", {
-	Title = "Blatant Mode (Snap + Auto-Fire + Silent)",
+	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
 	Callback = function(v) State.Blatant.BlatantFullMode = v end,
 })
@@ -635,36 +634,19 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 					local delta = targetPart.Position - origin
 					if delta.Magnitude > 1e-4 then
 						payload.aimDir = delta.Unit
+						return oldNamecall(self, unpack(args))
 					end
 				end
 			end
-			return oldNamecall(self, unpack(args))
 		end
 		return oldNamecall(self, ...)
 	end)
 end
 
-local lastShot = 0
 table.insert(Connections, RunService.Heartbeat:Connect(function()
 	if isUnloaded then return end
 	if State.Blatant.AutoWall then
 		updateAutoWall()
-	end
-	if State.Blatant.BlatantFullMode then
-		local target = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
-		if target and (os.clock() - lastShot) >= 0.05 then
-			lastShot = os.clock()
-			pcall(function()
-				if type(mouse1click) == "function" then
-					mouse1click()
-				else
-					local pt = GetAimPoint()
-					VirtualInputManager:SendMouseButtonEvent(pt.X, pt.Y, 0, true, game, 1)
-					task.wait(0.015)
-					VirtualInputManager:SendMouseButtonEvent(pt.X, pt.Y, 0, false, game, 1)
-				end
-			end)
-		end
 	end
 end))
 
