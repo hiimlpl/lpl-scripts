@@ -103,6 +103,249 @@ local function cleanupLegacyGlobals()
 	end
 end
 
+-- Objets Drawing (FOV + ESP) sans toucher à la caméra ni aux clics
+fovCircle = Drawing.new("Circle")
+fovCircle.Thickness = 1.5
+fovCircle.Filled = false
+fovCircle.NumSides = 64
+fovCircle.Visible = false
+
+local function createESP(plr)
+	if plr == LocalPlayer or ESP_Objects[plr] then return end
+	local box = Drawing.new("Square")
+	box.Visible = false
+	box.Filled = false
+	box.Thickness = 1.5
+
+	local txt = Drawing.new("Text")
+	txt.Visible = false
+	txt.Center = true
+	txt.Outline = true
+	txt.Size = 14
+	txt.Font = 2
+	txt.Color = Color3.fromRGB(255, 255, 255)
+
+	ESP_Objects[plr] = { Box = box, Text = txt }
+end
+
+local function removeESP(plr)
+	local e = ESP_Objects[plr]
+	if e then
+		destroyDrawingObj(e.Box)
+		destroyDrawingObj(e.Text)
+		ESP_Objects[plr] = nil
+	end
+end
+
+local function unloadThisInstance()
+	if isUnloaded then return end
+	isUnloaded = true
+	State.SilentAim.Enabled = false
+	State.SilentAim.ShowFOV = false
+	State.Blatant.BlatantFullMode = false
+	State.ESP.Enabled = false
+
+	pcall(function() RunService:UnbindFromRenderStep("lpl_LinoriaCombatESP") end)
+	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+	table.clear(Connections)
+
+	for plr in pairs(ESP_Objects) do removeESP(plr) end
+	table.clear(ESP_Objects)
+
+	destroyDrawingObj(fovCircle)
+	fovCircle = nil
+
+	pcall(function()
+		if type(Library.Unload) == "function" then Library:Unload() end
+	end)
+end
+
+local function UnloadAllVersions()
+	if isUnloadingAll then return end
+	isUnloadingAll = true
+
+	unloadThisInstance()
+	cleanupLegacyGlobals()
+
+	if g and type(g.lpl_AllCleanups) == "table" then
+		local listCopy = {}
+		for _, fn in ipairs(g.lpl_AllCleanups) do
+			if type(fn) == "function" and fn ~= UnloadAllVersions then
+				table.insert(listCopy, fn)
+			end
+		end
+		for _, fn in ipairs(listCopy) do pcall(fn) end
+		table.clear(g.lpl_AllCleanups)
+	end
+
+	destroyHubGuis()
+
+	if g then
+		g.lpl_IsUnloaded = true
+		g.lpl_ESPIsUnloaded = true
+		g.lpl_ActiveSilentState = nil
+		g.lpl_GetSilentTargetFn = nil
+		g.lpl_ActiveESPObjects = nil
+		g.lpl_ESPObjects = nil
+		g.lpl_ActiveConnections = nil
+		g.lpl_ESPConnections = nil
+		g.lpl_ActiveFOVCircle = nil
+	end
+
+	isUnloadingAll = false
+end
+
+if g then
+	if type(g.lpl_AllCleanups) == "table" then
+		local oldList = {}
+		for _, fn in ipairs(g.lpl_AllCleanups) do
+			if type(fn) == "function" then table.insert(oldList, fn) end
+		end
+		for _, fn in ipairs(oldList) do pcall(fn) end
+		table.clear(g.lpl_AllCleanups)
+	else
+		g.lpl_AllCleanups = {}
+	end
+	cleanupLegacyGlobals()
+	g.lpl_IsUnloaded = false
+	g.lpl_ESPIsUnloaded = false
+	g.lpl_ActiveConnections = Connections
+	g.lpl_ESPConnections = Connections
+	g.lpl_ActiveESPObjects = ESP_Objects
+	g.lpl_ESPObjects = ESP_Objects
+	g.lpl_ActiveFOVCircle = fovCircle
+	table.insert(g.lpl_AllCleanups, UnloadAllVersions)
+	g.UniversalCombatCleanup = UnloadAllVersions
+	g.lpl_FearlessCombatCleanup = UnloadAllVersions
+	g.lpl_ESPCleanup = UnloadAllVersions
+end
+
+for _, p in ipairs(Players:GetPlayers()) do createESP(p) end
+table.insert(Connections, Players.PlayerAdded:Connect(createESP))
+table.insert(Connections, Players.PlayerRemoving:Connect(removeESP))
+
+ConfigBox:AddButton({ Text = "Unload", Func = UnloadAllVersions })
+
+RunService:BindToRenderStep("lpl_LinoriaCombatESP", Enum.RenderPriority.Camera.Value + 1, function()
+	if isUnloaded or not fovCircle then
+		destroyDrawingObj(fovCircle)
+		return
+	end
+
+	local cam = GetCamera()
+	if not cam then
+		fovCircle.Visible = false
+		return
+	end
+
+	local center = GetAimPoint()
+	local activeFov = State.SilentAim.Enabled and State.SilentAim.FOVRadius
+		or (State.Blatant.BlatantFullMode and State.Blatant.BlatantFOV or State.SilentAim.FOVRadius)
+	fovCircle.Position = center
+	fovCircle.Radius = activeFov
+	fovCircle.Color = State.SilentAim.FOVColor
+	fovCircle.Visible = State.SilentAim.ShowFOV and (State.SilentAim.Enabled or State.Blatant.BlatantFullMode)
+
+	local myChar = LocalPlayer.Character
+	local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChildWhichIsA("BasePart"))
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr == LocalPlayer then continue end
+		local e = ESP_Objects[plr]
+		local char = plr.Character
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso"))
+		local head = char and (char:FindFirstChild("Head") or root)
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local alive = (root ~= nil) and (head ~= nil) and (not hum or hum.Health > 0)
+		local mate = IsTeammate(plr)
+
+		if e then
+			if State.ESP.Enabled and alive and not (State.ESP.TeamCheck and mate) then
+				if State.ESP.ShowBoxes then
+					local topP, topOk = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.8, 0))
+					local botP, botOk = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.0, 0))
+					if topOk and botOk then
+						local h = math.max(12, math.abs(botP.Y - topP.Y))
+						local w = math.max(8, h * 0.55)
+						e.Box.Size = Vector2.new(w, h)
+						e.Box.Position = Vector2.new(((topP.X + botP.X) * 0.5) - (w * 0.5), math.min(topP.Y, botP.Y))
+						e.Box.Color = State.ESP.ESPColor
+						e.Box.Visible = true
+					else
+						e.Box.Visible = false
+					end
+				else
+					e.Box.Visible = false
+				end
+
+				local hTop, hOk = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.7, 0))
+				if (State.ESP.ShowNames or State.ESP.ShowDistance) and hOk then
+					local line = ""
+					if State.ESP.ShowNames then line = plr.DisplayName .. " (@" .. plr.Name .. ")" end
+					if State.ESP.ShowDistance and myRoot then
+						line = line .. (line ~= "" and "\n" or "") .. "[" .. math.floor((myRoot.Position - root.Position).Magnitude) .. " studs]"
+					end
+					e.Text.Text = line
+					e.Text.Position = Vector2.new(hTop.X, hTop.Y - 24)
+					e.Text.Visible = true
+				else
+					e.Text.Visible = false
+				end
+			else
+				e.Box.Visible = false
+				e.Text.Visible = false
+			end
+		end
+	end
+end)
+
+task.defer(function()
+	local autoName = getAutoloadName()
+	if autoName and loadConfig(autoName) then
+		SelectedConfigName = autoName
+		syncUIWithState()
+	end
+	refreshDropdown(SelectedConfigName)
+end)
+
+return {
+	Unload = UnloadAllVersions,
+	State = State,
+}
+
+local function cleanupLegacyGlobals()
+	if not g then return end
+	pcall(function() RunService:UnbindFromRenderStep("lpl_LinoriaESP") end)
+	pcall(function() RunService:UnbindFromRenderStep("lpl_LinoriaCombatESP") end)
+	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
+
+	for _, key in ipairs({ "lpl_ActiveConnections", "lpl_ESPConnections" }) do
+		if type(g[key]) == "table" then
+			for _, conn in ipairs(g[key]) do
+				pcall(function() conn:Disconnect() end)
+			end
+			table.clear(g[key])
+		end
+	end
+
+	for _, key in ipairs({ "lpl_ActiveESPObjects", "lpl_ESPObjects" }) do
+		if type(g[key]) == "table" then
+			for plr, entry in pairs(g[key]) do
+				if entry then
+					destroyDrawingObj(entry.Box)
+					destroyDrawingObj(entry.Text)
+				end
+				g[key][plr] = nil
+			end
+		end
+	end
+
+	if g.lpl_ActiveFOVCircle then
+		destroyDrawingObj(g.lpl_ActiveFOVCircle)
+		g.lpl_ActiveFOVCircle = nil
+	end
+end
+
 local FallbackDirs = {
 	Root = (type(HubContext) == "table" and HubContext.RootDir) or "lpl_combat_configs",
 	Configs = (type(HubContext) == "table" and HubContext.ConfigsDir) or "lpl_combat_configs/combat_configs",
