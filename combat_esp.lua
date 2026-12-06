@@ -85,10 +85,9 @@ local State = {
 }
 
 local ConfigState = {
-    Root = "lpl_boost_configs",
-    Folder = "lpl_boost_configs/combat_configs",
-    GlobalAutoload = "lpl_boost_configs/combat_autoload_global.json",
-    PlaceAutoload = "lpl_boost_configs/combat_autoload_place.json",
+    Root = "lpl_combat_configs",
+    Folder = "lpl_combat_configs/combat_configs",
+    Autoload = "lpl_combat_configs/combat_autoload.json",
     Name = "default",
 }
 
@@ -301,9 +300,9 @@ local AutoloadParagraph = Tabs.Config:AddParagraph({
     Content = "Autoload: none",
 })
 
-local function readAutoload(filePath)
-    if not hasFileIO() or not isfile(filePath) then return nil end
-    local ok, raw = pcall(readfile, filePath)
+local function readAutoload()
+    if not hasFileIO() or not isfile(ConfigState.Autoload) then return nil end
+    local ok, raw = pcall(readfile, ConfigState.Autoload)
     if not ok or type(raw) ~= "string" then return nil end
     local okDec, dec = pcall(HttpService.JSONDecode, HttpService, raw)
     if okDec and type(dec) == "table" and type(dec.name) == "string" and dec.name ~= "" then
@@ -312,14 +311,8 @@ local function readAutoload(filePath)
 end
 
 local function refreshAutoloadStatus()
-    local p = readAutoload(ConfigState.PlaceAutoload)
-    local gl = readAutoload(ConfigState.GlobalAutoload)
-    local txt = "Autoload: none"
-    if p then
-        txt = "Autoload: " .. p .. " (place)"
-    elseif gl then
-        txt = "Autoload: " .. gl .. " (global)"
-    end
+    local autoCfg = readAutoload()
+    local txt = autoCfg and ("Autoload: " .. autoCfg) or "Autoload: none"
     pcall(function()
         AutoloadParagraph:SetDesc(txt)
     end)
@@ -436,6 +429,26 @@ local function refreshDropdown(sel)
     end)
 end
 
+local function createConfig(name)
+    if not hasFileIO() then return end
+    ensureDirs()
+    local target = sanitizeCfgName(name)
+    local path = getCfgPath(target)
+    if isfile(path) then
+        notify("Config already exists : " .. target)
+        refreshDropdown(target)
+        return
+    end
+    local ok = pcall(function()
+        writefile(path, HttpService:JSONEncode(serializeState()))
+    end)
+    if ok then
+        ConfigState.Name = target
+        refreshDropdown(target)
+        notify("Created config : " .. target)
+    end
+end
+
 local function overwriteConfig(name)
     if not hasFileIO() then return end
     ensureDirs()
@@ -466,16 +479,20 @@ local function loadConfig(name, silent)
     return true
 end
 
-local function setAutoload(filePath, tag)
+local function setAutoload()
     if not hasFileIO() then return end
     ensureDirs()
     local target = sanitizeCfgName(ConfigState.Name)
     overwriteConfig(target)
-    writefile(filePath, HttpService:JSONEncode({ name = target }))
+    writefile(ConfigState.Autoload, HttpService:JSONEncode({ name = target }))
     refreshAutoloadStatus()
-    notify("Auto Load (" .. tag .. ") : " .. target)
+    notify("Auto Load : " .. target)
 end
 
+Tabs.Config:AddButton({
+    Title = "Create Config",
+    Func = function() createConfig(ConfigState.Name) end,
+})
 Tabs.Config:AddButton({
     Title = "Overwrite",
     Func = function() overwriteConfig(ConfigState.Name) end,
@@ -488,24 +505,8 @@ Tabs.Config:AddButton({
     end,
 })
 Tabs.Config:AddButton({
-    Title = "Auto Load (Place)",
-    Func = function() setAutoload(ConfigState.PlaceAutoload, "place") end,
-})
-Tabs.Config:AddButton({
-    Title = "Auto Load (Global)",
-    Func = function() setAutoload(ConfigState.GlobalAutoload, "global") end,
-})
-Tabs.Config:AddKeybind("MenuKeybind", {
-    Title = "Menu keybind",
-    Mode = "Toggle",
-    Default = "RightShift",
-    Callback = function()
-        pcall(function()
-            if Window and Window.Minimize then
-                Window:Minimize()
-            end
-        end)
-    end,
+    Title = "Auto Load",
+    Func = setAutoload,
 })
 
 local isUnloaded = false
@@ -600,29 +601,6 @@ table.insert(Connections, RunService.Heartbeat:Connect(function()
                 end
             end)
         end
-    end
-end))
-
-local isUiHidden = false
-
-local function setUiVisible(visible)
-    isUiHidden = not visible
-    pcall(function()
-        if Window and Window.Root then
-            Window.Root.Enabled = visible
-        end
-    end)
-    pcall(function()
-        if Window and type(Window.Minimize) == "function" then
-            Window:Minimize(not visible)
-        end
-    end)
-end
-
-table.insert(Connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if gameProcessed or isUnloaded then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        setUiVisible(isUiHidden)
     end
 end))
 
@@ -780,7 +758,7 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 end)
 
 task.defer(function()
-    local autoCfg = readAutoload(ConfigState.PlaceAutoload) or readAutoload(ConfigState.GlobalAutoload)
+    local autoCfg = readAutoload()
     if autoCfg then
         loadConfig(autoCfg, true)
     end
