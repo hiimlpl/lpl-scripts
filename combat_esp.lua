@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Wall Check sous Blatant + Local Config)
+-- COMBAT ESP : lpl | Fearless Contract (Complet : Wall Check + Config + Unload)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -186,7 +186,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- UI Blatant (Wall Check directement sous Blatant)
+-- UI Blatant (Wall Check sous Blatant)
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
