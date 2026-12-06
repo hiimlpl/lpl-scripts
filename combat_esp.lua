@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Sans Auto Wall)
+-- COMBAT ESP : lpl | Fearless Contract (Wall Check + Local Config + Clean Unload)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -124,6 +124,7 @@ local State = {
 		FOVRadius = 110,
 		Smoothness = 0.25,
 		TeamCheck = true,
+		WallCheck = true,
 		HoldKey = Enum.KeyCode.Underscore,
 		FOVColor = Color3.fromRGB(255, 255, 255),
 	},
@@ -161,6 +162,11 @@ Tabs.Aimbot:AddToggle("AimbotEnabled", {
 	Title = "Enable Aimbot",
 	Default = State.Aimbot.Enabled,
 	Callback = function(v) State.Aimbot.Enabled = v end,
+})
+Tabs.Aimbot:AddToggle("AimbotWallCheck", {
+	Title = "Wall Check",
+	Default = State.Aimbot.WallCheck,
+	Callback = function(v) State.Aimbot.WallCheck = v end,
 })
 Tabs.Aimbot:AddToggle("AimbotShowFOV", {
 	Title = "Show FOV",
@@ -244,6 +250,7 @@ Tabs.Skins:AddDropdown("SkinSelector", {
 local function syncUIWithState()
 	pcall(function()
 		if Options.AimbotEnabled then Options.AimbotEnabled:SetValue(State.Aimbot.Enabled) end
+		if Options.AimbotWallCheck then Options.AimbotWallCheck:SetValue(State.Aimbot.WallCheck) end
 		if Options.AimbotShowFOV then Options.AimbotShowFOV:SetValue(State.Aimbot.ShowFOV) end
 		if Options.AimbotFOV then Options.AimbotFOV:SetValue(State.Aimbot.FOVRadius) end
 		if Options.AimbotSmooth then Options.AimbotSmooth:SetValue(State.Aimbot.Smoothness) end
@@ -496,7 +503,7 @@ Tabs.Config:AddButton({
 	end,
 })
 
--- Combat / ESP / FOV
+-- Combat / Wall Check / ESP / FOV
 local isUnloaded = false
 local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
@@ -524,6 +531,37 @@ local function IsTeammate(player)
 	return false
 end
 
+local function IsVisible(originPos, targetPart, targetCharacter)
+	if not State.Aimbot.WallCheck then
+		return true
+	end
+	if not targetPart then
+		return false
+	end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {}
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
+	end
+	local cam = GetCamera()
+	if cam then
+		table.insert(ignoreList, cam)
+	end
+	params.FilterDescendantsInstances = ignoreList
+
+	local direction = targetPart.Position - originPos
+	local result = workspace:Raycast(originPos, direction, params)
+	if not result then
+		return true
+	end
+	if targetCharacter and result.Instance:IsDescendantOf(targetCharacter) then
+		return true
+	end
+	return false
+end
+
 local function GetAimPoint()
 	local cam = GetCamera()
 	return cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.new(0, 0)
@@ -542,6 +580,8 @@ local function getClosestTargetInFOV(maxDist, headOnly)
 		if not char or not hum or hum.Health <= 0 then continue end
 		local part = (headOnly and char:FindFirstChild("Head")) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
 		if not part then continue end
+		if not IsVisible(cam.CFrame.Position, part, char) then continue end
+
 		local sp, onScreen = cam:WorldToViewportPoint(part.Position)
 		if onScreen then
 			local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
@@ -568,7 +608,7 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 				local cam = GetCamera()
 				local origin = (typeof(payload.origin) == "Vector3") and payload.origin or (cam and cam.CFrame.Position or Vector3.zero)
 				local targetPart = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
-				if targetPart then
+				if targetPart and IsVisible(origin, targetPart, targetPart.Parent) then
 					local delta = targetPart.Position - origin
 					if delta.Magnitude > 1e-4 then
 						payload.aimDir = delta.Unit
@@ -771,12 +811,14 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 
 		local canAim = State.Blatant.BlatantFullMode or State.Aimbot.Enabled
 		if canAim and alive and not (State.Aimbot.TeamCheck and mate) then
-			local sp, onScreen = cam:WorldToViewportPoint(head.Position)
-			if onScreen then
-				local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-				if d < shortest then
-					shortest = d
-					closestHead = head
+			if IsVisible(cam.CFrame.Position, head, char) then
+				local sp, onScreen = cam:WorldToViewportPoint(head.Position)
+				if onScreen then
+					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+					if d < shortest then
+						shortest = d
+						closestHead = head
+					end
 				end
 			end
 		end
