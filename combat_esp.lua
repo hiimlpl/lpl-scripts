@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Base Blatant + Wall Check + Bhop)
+-- COMBAT ESP : lpl | Fearless Contract (Base Blatant + Wall Check + Config)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -130,7 +130,6 @@ local State = {
 	Blatant = {
 		BlatantFullMode = false,
 		WallCheck = true,
-		Bhop = false,
 		BlatantFOV = 118,
 		SilentAimHeadOnly = true,
 	},
@@ -187,7 +186,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- UI Blatant (Wall Check + Bhop sous Blatant)
+-- UI Blatant (Wall Check sous Blatant)
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
@@ -197,11 +196,6 @@ Tabs.Blatant:AddToggle("BlatantWallCheck", {
 	Title = "Wall Check",
 	Default = State.Blatant.WallCheck,
 	Callback = function(v) State.Blatant.WallCheck = v end,
-})
-Tabs.Blatant:AddToggle("BlatantBhop", {
-	Title = "Bhop",
-	Default = State.Blatant.Bhop,
-	Callback = function(v) State.Blatant.Bhop = v end,
 })
 Tabs.Blatant:AddSlider("BlatantFOV", {
 	Title = "Blatant FOV",
@@ -263,7 +257,6 @@ local function syncUIWithState()
 
 		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
 		if Options.BlatantWallCheck then Options.BlatantWallCheck:SetValue(State.Blatant.WallCheck) end
-		if Options.BlatantBhop then Options.BlatantBhop:SetValue(State.Blatant.Bhop) end
 		if Options.BlatantFOV then Options.BlatantFOV:SetValue(State.Blatant.BlatantFOV) end
 
 		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
@@ -510,7 +503,7 @@ Tabs.Config:AddButton({
 	end,
 })
 
--- Combat / Wall Check / Bhop / ESP / FOV
+-- Combat / Wall Check / ESP / FOV
 local isUnloaded = false
 local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
@@ -628,28 +621,6 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 	end)
 end
 
--- Bhop : saute dès que possible dès que le joueur n'est pas dans l'air
-local function canBhopJump(hum)
-	if not hum or hum.Health <= 0 then return false end
-	if hum.FloorMaterial == Enum.Material.Air then return false end
-	local st = hum:GetState()
-	if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Jumping then
-		return false
-	end
-	return true
-end
-
-table.insert(Connections, RunService.Stepped:Connect(function()
-	if isUnloaded or not State.Blatant.Bhop then return end
-	if not UserInputService:IsKeyDown(Enum.KeyCode.Space) then return end
-
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if canBhopJump(hum) then
-		hum.Jump = true
-	end
-end))
-
 if g and g.lpl_ActiveFOVCircle then
 	destroyDrawingObj(g.lpl_ActiveFOVCircle)
 	g.lpl_ActiveFOVCircle = nil
@@ -702,7 +673,6 @@ local function UnloadScript()
 	State.Aimbot.Enabled = false
 	State.Aimbot.ShowFOV = false
 	State.Blatant.BlatantFullMode = false
-	State.Blatant.Bhop = false
 
 	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
