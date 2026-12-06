@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Wall Check + Local Config + Clean Unload)
+-- COMBAT ESP : lpl | Fearless Contract (Wall Check sous Blatant + Local Config)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -124,12 +124,12 @@ local State = {
 		FOVRadius = 110,
 		Smoothness = 0.25,
 		TeamCheck = true,
-		WallCheck = true,
 		HoldKey = Enum.KeyCode.Underscore,
 		FOVColor = Color3.fromRGB(255, 255, 255),
 	},
 	Blatant = {
 		BlatantFullMode = false,
+		WallCheck = true,
 		BlatantFOV = 118,
 		SilentAimHeadOnly = true,
 	},
@@ -163,11 +163,6 @@ Tabs.Aimbot:AddToggle("AimbotEnabled", {
 	Default = State.Aimbot.Enabled,
 	Callback = function(v) State.Aimbot.Enabled = v end,
 })
-Tabs.Aimbot:AddToggle("AimbotWallCheck", {
-	Title = "Wall Check",
-	Default = State.Aimbot.WallCheck,
-	Callback = function(v) State.Aimbot.WallCheck = v end,
-})
 Tabs.Aimbot:AddToggle("AimbotShowFOV", {
 	Title = "Show FOV",
 	Default = State.Aimbot.ShowFOV,
@@ -191,11 +186,16 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- UI Blatant
+-- UI Blatant (Wall Check directement sous Blatant)
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
 	Callback = function(v) State.Blatant.BlatantFullMode = v end,
+})
+Tabs.Blatant:AddToggle("BlatantWallCheck", {
+	Title = "Wall Check",
+	Default = State.Blatant.WallCheck,
+	Callback = function(v) State.Blatant.WallCheck = v end,
 })
 Tabs.Blatant:AddSlider("BlatantFOV", {
 	Title = "Blatant FOV",
@@ -250,13 +250,13 @@ Tabs.Skins:AddDropdown("SkinSelector", {
 local function syncUIWithState()
 	pcall(function()
 		if Options.AimbotEnabled then Options.AimbotEnabled:SetValue(State.Aimbot.Enabled) end
-		if Options.AimbotWallCheck then Options.AimbotWallCheck:SetValue(State.Aimbot.WallCheck) end
 		if Options.AimbotShowFOV then Options.AimbotShowFOV:SetValue(State.Aimbot.ShowFOV) end
 		if Options.AimbotFOV then Options.AimbotFOV:SetValue(State.Aimbot.FOVRadius) end
 		if Options.AimbotSmooth then Options.AimbotSmooth:SetValue(State.Aimbot.Smoothness) end
 		if Options.AimbotTeamCheck then Options.AimbotTeamCheck:SetValue(State.Aimbot.TeamCheck) end
 
 		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
+		if Options.BlatantWallCheck then Options.BlatantWallCheck:SetValue(State.Blatant.WallCheck) end
 		if Options.BlatantFOV then Options.BlatantFOV:SetValue(State.Blatant.BlatantFOV) end
 
 		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
@@ -532,7 +532,7 @@ local function IsTeammate(player)
 end
 
 local function IsVisible(originPos, targetPart, targetCharacter)
-	if not State.Aimbot.WallCheck then
+	if not State.Blatant.WallCheck then
 		return true
 	end
 	if not targetPart then
