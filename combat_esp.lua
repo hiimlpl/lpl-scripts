@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Auto-Click Visible + Wall Check + Config)
+-- COMBAT ESP : lpl | Fearless Contract (Bhop + Spoofer + Visible Auto-Click)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -9,6 +9,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
+local RealPlayerName = LocalPlayer.Name
+local RealDisplayName = LocalPlayer.DisplayName
+local RealUserId = LocalPlayer.UserId
+
 local function GetCamera() return workspace.CurrentCamera end
 
 local ConfigDirs = {
@@ -101,7 +105,7 @@ local Window = Fluent:CreateWindow({
 	Title = "lpl | Fearless Contract",
 	SubTitle = "Fluent UI",
 	TabWidth = 155,
-	Size = UDim2.fromOffset(560, 420),
+	Size = UDim2.fromOffset(560, 440),
 	Acrylic = false,
 	Theme = "Dark",
 	MinimizeKey = Enum.KeyCode.RightShift,
@@ -130,6 +134,10 @@ local State = {
 	Blatant = {
 		BlatantFullMode = false,
 		WallCheck = true,
+		Bhop = false,
+		Spoofer = false,
+		SpoofName = "GhostUser",
+		SpoofUserId = 1,
 		BlatantFOV = 118,
 		SilentAimHeadOnly = true,
 	},
@@ -186,7 +194,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- UI Blatant (Wall Check sous Blatant)
+-- UI Blatant (Wall Check + Bhop + Spoofer sous Blatant)
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
@@ -196,6 +204,34 @@ Tabs.Blatant:AddToggle("BlatantWallCheck", {
 	Title = "Wall Check",
 	Default = State.Blatant.WallCheck,
 	Callback = function(v) State.Blatant.WallCheck = v end,
+})
+Tabs.Blatant:AddToggle("BlatantBhop", {
+	Title = "Bhop",
+	Default = State.Blatant.Bhop,
+	Callback = function(v) State.Blatant.Bhop = v end,
+})
+Tabs.Blatant:AddToggle("BlatantSpoofer", {
+	Title = "Spoofer",
+	Default = State.Blatant.Spoofer,
+	Callback = function(v) State.Blatant.Spoofer = v end,
+})
+Tabs.Blatant:AddInput("SpoofNameInput", {
+	Title = "Spoof Name",
+	Default = State.Blatant.SpoofName,
+	Placeholder = "GhostUser",
+	Callback = function(txt)
+		local clean = tostring(txt or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		State.Blatant.SpoofName = clean ~= "" and clean or "GhostUser"
+	end,
+})
+Tabs.Blatant:AddInput("SpoofUserIdInput", {
+	Title = "Spoof UserId",
+	Default = tostring(State.Blatant.SpoofUserId),
+	Placeholder = "1",
+	Callback = function(txt)
+		local num = tonumber(txt)
+		State.Blatant.SpoofUserId = (num and num > 0) and math.floor(num) or 1
+	end,
 })
 Tabs.Blatant:AddSlider("BlatantFOV", {
 	Title = "Blatant FOV",
@@ -257,6 +293,10 @@ local function syncUIWithState()
 
 		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
 		if Options.BlatantWallCheck then Options.BlatantWallCheck:SetValue(State.Blatant.WallCheck) end
+		if Options.BlatantBhop then Options.BlatantBhop:SetValue(State.Blatant.Bhop) end
+		if Options.BlatantSpoofer then Options.BlatantSpoofer:SetValue(State.Blatant.Spoofer) end
+		if Options.SpoofNameInput then Options.SpoofNameInput:SetValue(State.Blatant.SpoofName) end
+		if Options.SpoofUserIdInput then Options.SpoofUserIdInput:SetValue(tostring(State.Blatant.SpoofUserId)) end
 		if Options.BlatantFOV then Options.BlatantFOV:SetValue(State.Blatant.BlatantFOV) end
 
 		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
@@ -503,7 +543,7 @@ Tabs.Config:AddButton({
 	end,
 })
 
--- Combat / Wall Check / ESP / FOV
+-- Combat / Wall Check / Bhop / Spoofer / ESP / FOV
 local isUnloaded = false
 local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
@@ -594,6 +634,22 @@ local function getClosestTargetInFOV(maxDist, headOnly)
 	return best
 end
 
+-- Spoofer non-bloquant sur LocalPlayer (Name, DisplayName, UserId)
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentSpoofHooked) then
+	if g then g.lpl_FluentSpoofHooked = true end
+	local oldIndex
+	oldIndex = hookmetamethod(game, "__index", function(self, key)
+		if not isUnloaded and State.Blatant.Spoofer and self == LocalPlayer then
+			if key == "Name" or key == "DisplayName" then
+				return State.Blatant.SpoofName
+			elseif key == "UserId" then
+				return State.Blatant.SpoofUserId
+			end
+		end
+		return oldIndex(self, key)
+	end)
+end
+
 local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
 local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
 if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
@@ -623,23 +679,32 @@ end
 
 local lastAutoClick = 0
 table.insert(Connections, RunService.Heartbeat:Connect(function()
-	if isUnloaded or not State.Blatant.BlatantFullMode then return end
-	if (os.clock() - lastAutoClick) < 0.12 then return end
+	if isUnloaded then return end
 
-	local cam = GetCamera()
-	if not cam then return end
-
-	local targetPart = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
-	if not targetPart then return end
-
-	if not IsVisible(cam.CFrame.Position, targetPart, targetPart.Parent) then return end
-
-	lastAutoClick = os.clock()
-	pcall(function()
-		if type(mouse1click) == "function" then
-			mouse1click()
+	-- Bhop lorsque Space est maintenu au sol
+	if State.Blatant.Bhop and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health > 0 and hum.FloorMaterial ~= Enum.Material.Air then
+			hum.Jump = true
 		end
-	end)
+	end
+
+	-- Auto-clic contrôlé uniquement sur cible visible
+	if State.Blatant.BlatantFullMode and (os.clock() - lastAutoClick) >= 0.12 then
+		local cam = GetCamera()
+		if cam then
+			local targetPart = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
+			if targetPart and IsVisible(cam.CFrame.Position, targetPart, targetPart.Parent) then
+				lastAutoClick = os.clock()
+				pcall(function()
+					if type(mouse1click) == "function" then
+						mouse1click()
+					end
+				end)
+			end
+		end
+	end
 end))
 
 if g and g.lpl_ActiveFOVCircle then
@@ -694,6 +759,8 @@ local function UnloadScript()
 	State.Aimbot.Enabled = false
 	State.Aimbot.ShowFOV = false
 	State.Blatant.BlatantFullMode = false
+	State.Blatant.Bhop = false
+	State.Blatant.Spoofer = false
 
 	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
