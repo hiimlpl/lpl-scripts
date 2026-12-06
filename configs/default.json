@@ -1,3 +1,25 @@
 {
-  "name": "default"
+  "Aimbot": {
+    "Enabled": true,
+    "ShowFOV": true,
+    "FOVRadius": 110,
+    "Smoothness": 0.25,
+    "TeamCheck": true
+  },
+  "Blatant": {
+    "BlatantFullMode": false,
+    "AutoWall": false,
+    "BlatantFOV": 118
+  },
+  "ESP": {
+    "Enabled": true,
+    "ShowBoxes": true,
+    "ShowNames": true,
+    "ShowDistance": true,
+    "TeamCheck": true
+  },
+  "Skins": {
+    "Enabled": false,
+    "SelectedSkin": "Default"
+  }
 }
