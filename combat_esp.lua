@@ -84,64 +84,16 @@ local State = {
     },
 }
 
-local ConfigState = {
-    Root = "lpl_combat_configs",
-    Folder = "lpl_combat_configs/combat_configs",
-    Autoload = "lpl_combat_configs/combat_autoload.json",
+-- Dossier repo GitHub pour les configs (ex: configs/default.json et configs/autoload.json)
+local RepoConfig = {
+    Owner = "hiimlpl",
+    Repo = "lpl-scripts",
+    Branch = "main",
+    Folder = "configs",
+    AutoloadFile = "configs/autoload.json",
     Name = "default",
+    KnownConfigs = { "default" },
 }
-
-local function hasFileIO()
-    return typeof(writefile) == "function"
-        and typeof(readfile) == "function"
-        and typeof(isfile) == "function"
-end
-
-local function ensureDirs()
-    if typeof(makefolder) == "function" and typeof(isfolder) == "function" then
-        for _, dir in ipairs({ ConfigState.Root, ConfigState.Folder }) do
-            pcall(function()
-                if not isfolder(dir) then
-                    makefolder(dir)
-                end
-            end)
-        end
-    end
-end
-
-ensureDirs()
-
-local function sanitizeCfgName(n)
-    local clean = tostring(n or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
-    return clean ~= "" and clean or "default"
-end
-
-local function getCfgPath(name)
-    return ConfigState.Folder .. "/" .. sanitizeCfgName(name) .. ".json"
-end
-
-local function listConfigs()
-    ensureDirs()
-    local names = {}
-    if typeof(listfiles) == "function" then
-        local ok, files = pcall(function()
-            return listfiles(ConfigState.Folder)
-        end)
-        if ok and type(files) == "table" then
-            for _, f in ipairs(files) do
-                local base = tostring(f):match("([^/\\]+)%.json$")
-                if base and base ~= "" then
-                    table.insert(names, base)
-                end
-            end
-        end
-    end
-    table.sort(names)
-    if #names == 0 then
-        table.insert(names, "default")
-    end
-    return names
-end
 
 local function notify(msg)
     pcall(function()
@@ -153,14 +105,87 @@ local function notify(msg)
     end)
 end
 
+local function sanitizeCfgName(n)
+    local clean = tostring(n or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
+    return clean ~= "" and clean or "default"
+end
+
+local function getRepoRawCfgUrl(name)
+    local clean = sanitizeCfgName(name)
+    return string.format(
+        "https://raw.githubusercontent.com/%s/%s/refs/heads/%s/%s/%s.json",
+        RepoConfig.Owner,
+        RepoConfig.Repo,
+        RepoConfig.Branch,
+        RepoConfig.Folder,
+        clean
+    )
+end
+
+local function getRepoAutoloadRawUrl()
+    return string.format(
+        "https://raw.githubusercontent.com/%s/%s/refs/heads/%s/%s",
+        RepoConfig.Owner,
+        RepoConfig.Repo,
+        RepoConfig.Branch,
+        RepoConfig.AutoloadFile
+    )
+end
+
+local function fetchRepoConfigsList()
+    local list = {}
+    local seen = {}
+    local function addName(n)
+        local c = sanitizeCfgName(n)
+        if not seen[c] then
+            seen[c] = true
+            table.insert(list, c)
+        end
+    end
+
+    for _, existing in ipairs(RepoConfig.KnownConfigs) do
+        addName(existing)
+    end
+    addName(RepoConfig.Name)
+
+    local apiUrl = string.format(
+        "https://api.github.com/repos/%s/%s/contents/%s?ref=%s",
+        RepoConfig.Owner,
+        RepoConfig.Repo,
+        RepoConfig.Folder,
+        RepoConfig.Branch
+    )
+
+    local ok, body = pcall(function()
+        return game:HttpGet(apiUrl)
+    end)
+    if ok and type(body) == "string" and body ~= "" then
+        local okDec, items = pcall(function()
+            return HttpService:JSONDecode(body)
+        end)
+        if okDec and type(items) == "table" then
+            for _, item in ipairs(items) do
+                if type(item) == "table" and type(item.name) == "string" then
+                    local base = item.name:match("^(.+)%.json$")
+                    if base and base ~= "autoload" then
+                        addName(base)
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(list)
+    RepoConfig.KnownConfigs = list
+    return list
+end
+
 -- Auto Wall
 local AutoWallPart = nil
 
 local function destroyAutoWallPart()
     if AutoWallPart then
-        pcall(function()
-            AutoWallPart:Destroy()
-        end)
+        pcall(function() AutoWallPart:Destroy() end)
         AutoWallPart = nil
     end
 end
@@ -294,25 +319,29 @@ Tabs.Skins:AddDropdown("SkinSelector", {
     end,
 })
 
--- Config UI
+-- Config UI (Repo GitHub)
 local AutoloadParagraph = Tabs.Config:AddParagraph({
     Title = "Autoload Status",
     Content = "Autoload: none",
 })
 
-local function readAutoload()
-    if not hasFileIO() or not isfile(ConfigState.Autoload) then return nil end
-    local ok, raw = pcall(readfile, ConfigState.Autoload)
-    if not ok or type(raw) ~= "string" then return nil end
-    local okDec, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+local function readRepoAutoload()
+    local ok, raw = pcall(function()
+        return game:HttpGet(getRepoAutoloadRawUrl() .. "?t=" .. tostring(os.time()))
+    end)
+    if not ok or type(raw) ~= "string" or raw == "" then return nil end
+    local okDec, dec = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
     if okDec and type(dec) == "table" and type(dec.name) == "string" and dec.name ~= "" then
         return sanitizeCfgName(dec.name)
     end
+    return nil
 end
 
 local function refreshAutoloadStatus()
-    local autoCfg = readAutoload()
-    local txt = autoCfg and ("Autoload: " .. autoCfg) or "Autoload: none"
+    local autoCfg = readRepoAutoload()
+    local txt = autoCfg and ("Autoload: " .. autoCfg .. " (repo)") or "Autoload: none"
     pcall(function()
         AutoloadParagraph:SetDesc(txt)
     end)
@@ -320,21 +349,21 @@ end
 
 Tabs.Config:AddInput("ConfigNameInput", {
     Title = "Config name",
-    Default = ConfigState.Name,
+    Default = RepoConfig.Name,
     Placeholder = "default",
     Callback = function(txt)
-        ConfigState.Name = sanitizeCfgName(txt)
+        RepoConfig.Name = sanitizeCfgName(txt)
     end,
 })
 
 local ConfigDropdown = Tabs.Config:AddDropdown("ConfigListDropdown", {
     Title = "Config list",
-    Values = listConfigs(),
+    Values = fetchRepoConfigsList(),
     Multi = false,
-    Default = ConfigState.Name,
+    Default = RepoConfig.Name,
     Callback = function(v)
         if v and tostring(v) ~= "" then
-            ConfigState.Name = sanitizeCfgName(v)
+            RepoConfig.Name = sanitizeCfgName(v)
         end
     end,
 })
@@ -422,98 +451,87 @@ local function applyState(data)
 end
 
 local function refreshDropdown(sel)
-    local vals = listConfigs()
+    local vals = fetchRepoConfigsList()
     pcall(function()
         ConfigDropdown:SetValues(vals)
         if sel then ConfigDropdown:SetValue(sel) end
     end)
 end
 
-local function createConfig(name)
-    if not hasFileIO() then return end
-    ensureDirs()
+local function loadRepoConfig(name, silent)
     local target = sanitizeCfgName(name)
-    local path = getCfgPath(target)
-    if isfile(path) then
-        notify("Config already exists : " .. target)
-        refreshDropdown(target)
-        return
-    end
-    local ok = pcall(function()
-        writefile(path, HttpService:JSONEncode(serializeState()))
+    local ok, raw = pcall(function()
+        return game:HttpGet(getRepoRawCfgUrl(target) .. "?t=" .. tostring(os.time()))
     end)
-    if ok then
-        ConfigState.Name = target
-        refreshDropdown(target)
-        notify("Created config : " .. target)
+    if not ok or type(raw) ~= "string" or raw == "" then
+        if not silent then notify("Config introuvable sur le repo : " .. target) end
+        return false
     end
-end
-
-local function overwriteConfig(name)
-    if not hasFileIO() then return end
-    ensureDirs()
-    local target = sanitizeCfgName(name)
-    local ok = pcall(function()
-        writefile(getCfgPath(target), HttpService:JSONEncode(serializeState()))
+    local okD, dec = pcall(function()
+        return HttpService:JSONDecode(raw)
     end)
-    if ok then
-        ConfigState.Name = target
-        refreshDropdown(target)
-        notify("Overwrite OK : " .. target)
+    if not okD or type(dec) ~= "table" then
+        if not silent then notify("JSON invalide : " .. target) end
+        return false
     end
-end
-
-local function loadConfig(name, silent)
-    if not hasFileIO() then return false end
-    local target = sanitizeCfgName(name)
-    local path = getCfgPath(target)
-    if not isfile(path) then return false end
-    local okR, raw = pcall(readfile, path)
-    if not okR or type(raw) ~= "string" then return false end
-    local okD, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-    if not okD or type(dec) ~= "table" then return false end
     applyState(dec)
-    ConfigState.Name = target
+    RepoConfig.Name = target
     refreshDropdown(target)
-    if not silent then notify("Loaded : " .. target) end
+    if not silent then notify("Loaded from repo : " .. target) end
     return true
 end
 
-local function setAutoload()
-    if not hasFileIO() then return end
-    ensureDirs()
-    local target = sanitizeCfgName(ConfigState.Name)
-    overwriteConfig(target)
-    writefile(ConfigState.Autoload, HttpService:JSONEncode({ name = target }))
-    refreshAutoloadStatus()
-    notify("Auto Load : " .. target)
+local function createOrOverwriteRepoConfig(name, isCreate)
+    local target = sanitizeCfgName(name)
+    local seen = {}
+    for _, v in ipairs(RepoConfig.KnownConfigs) do seen[v] = true end
+    if isCreate and seen[target] then
+        notify("Config déjà dans la liste : " .. target)
+        refreshDropdown(target)
+        return
+    end
+    seen[target] = true
+    RepoConfig.KnownConfigs = {}
+    for k in pairs(seen) do table.insert(RepoConfig.KnownConfigs, k) end
+    table.sort(RepoConfig.KnownConfigs)
+    RepoConfig.Name = target
+    refreshDropdown(target)
+    notify((isCreate and "Created (session/repo): " or "Updated (session/repo): ") .. target .. " — ajoute " .. RepoConfig.Folder .. "/" .. target .. ".json sur GitHub pour le garder permanent.")
+end
+
+local function setRepoAutoload()
+    local target = sanitizeCfgName(RepoConfig.Name)
+    RepoConfig.Name = target
+    refreshDropdown(target)
+    pcall(function()
+        AutoloadParagraph:SetDesc("Autoload target: " .. target .. " (mets {\"name\":\"" .. target .. "\"} dans configs/autoload.json sur GitHub)")
+    end)
+    notify("Autoload défini sur : " .. target)
 end
 
 Tabs.Config:AddButton({
     Title = "Create Config",
-    Func = function() createConfig(ConfigState.Name) end,
+    Func = function() createOrOverwriteRepoConfig(RepoConfig.Name, true) end,
 })
 Tabs.Config:AddButton({
     Title = "Overwrite",
-    Func = function() overwriteConfig(ConfigState.Name) end,
+    Func = function() createOrOverwriteRepoConfig(RepoConfig.Name, false) end,
 })
 Tabs.Config:AddButton({
     Title = "Refresh",
     Func = function()
-        refreshDropdown(ConfigState.Name)
+        refreshDropdown(RepoConfig.Name)
         refreshAutoloadStatus()
     end,
 })
 Tabs.Config:AddButton({
     Title = "Auto Load",
-    Func = setAutoload,
+    Func = setRepoAutoload,
 })
 
 local isUnloaded = false
 local Connections = {}
-if g then
-    g.lpl_ActiveConnections = Connections
-end
+if g then g.lpl_ActiveConnections = Connections end
 
 local function IsTeammate(player)
     if player == LocalPlayer then return true end
@@ -611,14 +629,10 @@ local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1.5
 fovCircle.Filled = false
 fovCircle.NumSides = 64
-if g then
-    g.lpl_ActiveFOVCircle = fovCircle
-end
+if g then g.lpl_ActiveFOVCircle = fovCircle end
 
 local ESP_Objects = {}
-if g then
-    g.lpl_ActiveESPObjects = ESP_Objects
-end
+if g then g.lpl_ActiveESPObjects = ESP_Objects end
 
 local function createESP(plr)
     if plr == LocalPlayer or ESP_Objects[plr] then return end
@@ -687,9 +701,7 @@ local function UnloadScript()
         g.lpl_ActiveConnections = nil
     end
 
-    pcall(function()
-        Fluent:Destroy()
-    end)
+    pcall(function() Fluent:Destroy() end)
 end
 
 if g then
@@ -788,9 +800,9 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 end)
 
 task.defer(function()
-    local autoCfg = readAutoload()
+    local autoCfg = readRepoAutoload()
     if autoCfg then
-        loadConfig(autoCfg, true)
+        loadRepoConfig(autoCfg, true)
     end
     refreshAutoloadStatus()
 end)
