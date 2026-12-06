@@ -1,5 +1,5 @@
 -- ============================================================================
--- LOADER : lpl | Fearless Contract (WorkspaceModule + combat_esp.lua)
+-- LOADER : lpl | Fearless Contract (hiimlpl/lpl-scripts)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -7,7 +7,7 @@ if g and type(g.lpl_FearlessCombatCleanup) == "function" then
 	pcall(g.lpl_FearlessCombatCleanup)
 end
 
-local BaseURL = "" -- Optionnel : ex. "https://raw.githubusercontent.com/<user>/<repo>/main/"
+local BaseURL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/"
 
 local function fetchFile(relPath)
 	local clean = tostring(relPath or ""):gsub("^%./", "")
@@ -20,13 +20,11 @@ local function fetchFile(relPath)
 			end
 		end
 	end
-	if BaseURL ~= "" then
-		local okHttp, res = pcall(function()
-			return game:HttpGet(BaseURL .. clean)
-		end)
-		if okHttp and type(res) == "string" and res ~= "" then
-			return res, "remote:" .. clean
-		end
+	local okHttp, res = pcall(function()
+		return game:HttpGet(BaseURL .. clean)
+	end)
+	if okHttp and type(res) == "string" and res ~= "" then
+		return res, "remote:" .. clean
 	end
 	return nil, nil
 end
@@ -52,6 +50,7 @@ end
 
 local HubContext = {
 	Title = "lpl | Fearless Contract",
+	BaseURL = BaseURL,
 	RootDir = "lpl_combat_configs",
 	ConfigsDir = "lpl_combat_configs/combat_configs",
 	AutoloadFile = "lpl_combat_configs/combat_autoload.json",
