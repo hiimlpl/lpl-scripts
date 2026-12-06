@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Silent Aim)
+-- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Sans ConfigSystem)
 -- ============================================================================
 local HubContext = ...
 local g = (type(getgenv) == "function") and getgenv() or nil
@@ -17,7 +17,6 @@ local function GetCamera()
 end
 
 local Workspace = type(HubContext) == "table" and HubContext.Workspace or nil
-local ConfigSystem = type(HubContext) == "table" and HubContext.ConfigSystem or nil
 
 local isUnloadingAll = false
 local isUnloaded = false
@@ -172,6 +171,7 @@ local function notify(msg)
 	end)
 end
 
+-- Team Check & Wall Check
 local function IsTeammate(player)
 	if player == LocalPlayer then
 		return true
@@ -492,7 +492,188 @@ ServerBox:AddButton({
 	Func = rejoinServer,
 })
 
--- Config UI liée à ConfigSystem & Workspace
+-- Configs locales directes (via WorkspaceModule ou fallback workspace)
+local FallbackDirs = {
+	Root = (type(HubContext) == "table" and HubContext.RootDir) or "lpl_combat_configs",
+	Configs = (type(HubContext) == "table" and HubContext.ConfigsDir) or "lpl_combat_configs/combat_configs",
+	Autoload = (type(HubContext) == "table" and HubContext.AutoloadFile) or "lpl_combat_configs/combat_autoload.json",
+}
+
+local function sanitizeName(n)
+	if Workspace and type(Workspace.SanitizeName) == "function" then
+		return Workspace.SanitizeName(n)
+	end
+	local clean = tostring(n or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
+	return clean ~= "" and clean or "default"
+end
+
+local function getConfigsDir()
+	return (Workspace and Workspace.Dirs and Workspace.Dirs.Configs) or FallbackDirs.Configs
+end
+
+local function getAutoloadPath()
+	return (Workspace and Workspace.Dirs and Workspace.Dirs.Autoload) or FallbackDirs.Autoload
+end
+
+local function getCfgPath(name)
+	if Workspace and type(Workspace.GetConfigPath) == "function" then
+		return Workspace.GetConfigPath(name)
+	end
+	return getConfigsDir() .. "/" .. sanitizeName(name) .. ".json"
+end
+
+local function ensureDirs()
+	if Workspace and type(Workspace.EnsureDirs) == "function" then
+		Workspace.EnsureDirs()
+		return
+	end
+	if type(makefolder) == "function" and type(isfolder) == "function" then
+		pcall(function()
+			if not isfolder(FallbackDirs.Root) then makefolder(FallbackDirs.Root) end
+			if not isfolder(FallbackDirs.Configs) then makefolder(FallbackDirs.Configs) end
+		end)
+	end
+end
+
+local function serializeValue(val)
+	local t = typeof(val)
+	if t == "Color3" then
+		return { __type = "Color3", r = val.R, g = val.G, b = val.B }
+	elseif t == "EnumItem" then
+		return { __type = "EnumItem", enum = tostring(val.EnumType), name = val.Name }
+	elseif type(val) == "table" then
+		local copy = {}
+		for k, v in pairs(val) do
+			copy[k] = serializeValue(v)
+		end
+		return copy
+	end
+	return val
+end
+
+local function deserializeValue(val)
+	if type(val) == "table" then
+		if val.__type == "Color3" then
+			return Color3.new(tonumber(val.r) or 1, tonumber(val.g) or 1, tonumber(val.b) or 1)
+		elseif val.__type == "EnumItem" then
+			local enumObj = Enum[val.enum]
+			if enumObj and enumObj[val.name] then
+				return enumObj[val.name]
+			end
+		end
+		local copy = {}
+		for k, v in pairs(val) do
+			copy[k] = deserializeValue(v)
+		end
+		return copy
+	end
+	return val
+end
+
+local function listConfigs()
+	if Workspace and type(Workspace.ListConfigs) == "function" then
+		return Workspace.ListConfigs()
+	end
+	ensureDirs()
+	local names, seen = {}, {}
+	if type(listfiles) == "function" then
+		local ok, files = pcall(listfiles, getConfigsDir())
+		if ok and type(files) == "table" then
+			for _, filePath in ipairs(files) do
+				local base = tostring(filePath):match("([^/\\]+)%.json$")
+				if base and base ~= "" and not seen[base] then
+					seen[base] = true
+					table.insert(names, base)
+				end
+			end
+		end
+	end
+	table.sort(names)
+	if #names == 0 then table.insert(names, "default") end
+	return names
+end
+
+local function writeJsonFile(path, tbl)
+	if Workspace and type(Workspace.WriteJSON) == "function" then
+		return Workspace.WriteJSON(path, tbl)
+	end
+	if type(writefile) ~= "function" then
+		return false, "writefile indisponible"
+	end
+	ensureDirs()
+	local okEnc, encoded = pcall(HttpService.JSONEncode, HttpService, tbl)
+	if not okEnc or type(encoded) ~= "string" then
+		return false, "Erreur encodage JSON"
+	end
+	local okW, errW = pcall(writefile, path, encoded)
+	if not okW then
+		return false, tostring(errW)
+	end
+	return true
+end
+
+local function readJsonFile(path)
+	if Workspace and type(Workspace.ReadJSON) == "function" then
+		return Workspace.ReadJSON(path)
+	end
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then
+		return nil
+	end
+	local okEx, exists = pcall(isfile, path)
+	if not okEx or not exists then return nil end
+	local okR, raw = pcall(readfile, path)
+	if not okR or type(raw) ~= "string" or raw == "" then return nil end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	return (okD and type(decoded) == "table") and decoded or nil
+end
+
+local function saveConfig(name, onlyIfMissing)
+	local target = sanitizeName(name)
+	local path = getCfgPath(target)
+	if onlyIfMissing and type(isfile) == "function" then
+		local okEx, exists = pcall(isfile, path)
+		if okEx and exists then
+			return false, "Config déjà existante : " .. target
+		end
+	end
+	local okW, errW = writeJsonFile(path, serializeValue(State))
+	if not okW then
+		return false, tostring(errW)
+	end
+	return true, target
+end
+
+local function loadConfig(name)
+	local decoded = readJsonFile(getCfgPath(name))
+	if not decoded then return false end
+	local restored = deserializeValue(decoded)
+	for secKey, secVal in pairs(restored) do
+		if type(State[secKey]) == "table" and type(secVal) == "table" then
+			for k, v in pairs(secVal) do
+				if State[secKey][k] ~= nil then
+					State[secKey][k] = v
+				end
+			end
+		end
+	end
+	return true
+end
+
+local function getAutoloadName()
+	local decoded = readJsonFile(getAutoloadPath())
+	if decoded and type(decoded.name) == "string" and decoded.name ~= "" then
+		return sanitizeName(decoded.name)
+	end
+	return nil
+end
+
+local function setAutoloadName(name)
+	local target = sanitizeName(name)
+	local okSave = saveConfig(target, false)
+	if not okSave then return false end
+	return writeJsonFile(getAutoloadPath(), { name = target })
+end
+
 local function syncUIWithState()
 	pcall(function()
 		if SilentEnabledToggle and SilentEnabledToggle.SetValue then SilentEnabledToggle:SetValue(State.SilentAim.Enabled) end
@@ -512,20 +693,12 @@ local function syncUIWithState()
 	end)
 end
 
-local function sanitizeName(n)
-	if Workspace and type(Workspace.SanitizeName) == "function" then
-		return Workspace.SanitizeName(n)
-	end
-	local clean = tostring(n or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
-	return clean ~= "" and clean or "default"
-end
-
-local SelectedConfigName = (ConfigSystem and ConfigSystem.GetAutoloadName()) or "default"
+local SelectedConfigName = getAutoloadName() or "default"
 local ConfigBox = Tabs.Config:AddLeftGroupbox("Config")
 local AutoloadLabel = ConfigBox:AddLabel("Autoload: none")
 
 local function refreshAutoloadStatus()
-	local autoCfg = ConfigSystem and ConfigSystem.GetAutoloadName() or nil
+	local autoCfg = getAutoloadName()
 	pcall(function()
 		AutoloadLabel:SetText("Autoload: " .. (autoCfg or "none"))
 	end)
@@ -534,7 +707,7 @@ end
 local ConfigDropdown
 
 local function refreshDropdown(sel)
-	local vals = ConfigSystem and ConfigSystem.List() or { "default" }
+	local vals = listConfigs()
 	local target = sel and sanitizeName(sel) or SelectedConfigName
 	pcall(function()
 		if ConfigDropdown and ConfigDropdown.SetValues then
@@ -560,7 +733,7 @@ ConfigBox:AddInput("ConfigNameInput", {
 })
 
 ConfigDropdown = ConfigBox:AddDropdown("ConfigListDropdown", {
-	Values = ConfigSystem and ConfigSystem.List() or { "default" },
+	Values = listConfigs(),
 	Default = 1,
 	Multi = false,
 	Text = "Config list",
@@ -568,7 +741,7 @@ ConfigDropdown = ConfigBox:AddDropdown("ConfigListDropdown", {
 		if v and tostring(v) ~= "" then
 			local clean = sanitizeName(v)
 			SelectedConfigName = clean
-			if ConfigSystem and ConfigSystem.Load(clean, State) then
+			if loadConfig(clean) then
 				syncUIWithState()
 				if State.SilentAim.Enabled then
 					ensureSilentAimHook()
@@ -584,10 +757,7 @@ ConfigBox:AddButton({
 	Func = function()
 		local target = sanitizeName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok, msg = false, "ConfigSystem indisponible"
-		if ConfigSystem then
-			ok, msg = ConfigSystem.Save(target, State, true)
-		end
+		local ok, msg = saveConfig(target, true)
 		refreshDropdown(target)
 		notify(ok and ("Created : " .. target) or msg)
 	end,
@@ -598,10 +768,7 @@ ConfigBox:AddButton({
 	Func = function()
 		local target = sanitizeName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok, msg = false, "ConfigSystem indisponible"
-		if ConfigSystem then
-			ok, msg = ConfigSystem.Save(target, State, false)
-		end
+		local ok, msg = saveConfig(target, false)
 		refreshDropdown(target)
 		notify(ok and ("Overwritten : " .. target) or msg)
 	end,
@@ -620,7 +787,7 @@ ConfigBox:AddButton({
 	Func = function()
 		local target = sanitizeName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok = ConfigSystem and ConfigSystem.SetAutoloadName(target, State) or false
+		local ok = setAutoloadName(target)
 		refreshDropdown(target)
 		notify(ok and ("Autoload set : " .. target) or "Erreur Autoload")
 	end,
@@ -845,8 +1012,8 @@ table.insert(Connections, RunService.RenderStepped:Connect(function()
 end))
 
 task.defer(function()
-	local autoName = ConfigSystem and ConfigSystem.GetAutoloadName() or nil
-	if autoName and ConfigSystem and ConfigSystem.Load(autoName, State) then
+	local autoName = getAutoloadName()
+	if autoName and loadConfig(autoName) then
 		SelectedConfigName = autoName
 		syncUIWithState()
 		if State.SilentAim.Enabled then
