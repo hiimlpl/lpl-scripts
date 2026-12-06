@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Bhop + Spoofer + Visible Auto-Click)
+-- COMBAT ESP : lpl | Fearless Contract (Fix Spoof + Bhop + Blatant Shoot)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -9,10 +9,6 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
-local RealPlayerName = LocalPlayer.Name
-local RealDisplayName = LocalPlayer.DisplayName
-local RealUserId = LocalPlayer.UserId
-
 local function GetCamera() return workspace.CurrentCamera end
 
 local ConfigDirs = {
@@ -194,7 +190,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- UI Blatant (Wall Check + Bhop + Spoofer sous Blatant)
+-- UI Blatant
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
@@ -634,11 +630,12 @@ local function getClosestTargetInFOV(maxDist, headOnly)
 	return best
 end
 
--- Spoofer non-bloquant sur LocalPlayer (Name, DisplayName, UserId)
-if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentSpoofHooked) then
+-- Spoofer : hook __index sur LocalPlayer + repli métatable si nécessaire
+local function installSpoofer()
+	if g and g.lpl_FluentSpoofHooked then return end
 	if g then g.lpl_FluentSpoofHooked = true end
-	local oldIndex
-	oldIndex = hookmetamethod(game, "__index", function(self, key)
+
+	local function spoofLookup(self, key)
 		if not isUnloaded and State.Blatant.Spoofer and self == LocalPlayer then
 			if key == "Name" or key == "DisplayName" then
 				return State.Blatant.SpoofName
@@ -646,10 +643,37 @@ if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" 
 				return State.Blatant.SpoofUserId
 			end
 		end
-		return oldIndex(self, key)
-	end)
-end
+		return nil
+	end
 
+	if type(hookmetamethod) == "function" then
+		local oldIndex
+		oldIndex = hookmetamethod(game, "__index", function(self, key)
+			local spoofed = spoofLookup(self, key)
+			if spoofed ~= nil then
+				return spoofed
+			end
+			return oldIndex(self, key)
+		end)
+	elseif type(getrawmetatable) == "function" and type(setreadonly) == "function" then
+		local mt = getrawmetatable(LocalPlayer)
+		if mt and type(mt.__index) == "function" then
+			local oldIndex = mt.__index
+			setreadonly(mt, false)
+			mt.__index = function(self, key)
+				local spoofed = spoofLookup(self, key)
+				if spoofed ~= nil then
+					return spoofed
+				end
+				return oldIndex(self, key)
+			end
+			setreadonly(mt, true)
+		end
+	end
+end
+installSpoofer()
+
+-- Hook FireServer non bloquant (sans auto-clic pour éviter le bug du shoot)
 local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
 local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
 if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
@@ -677,33 +701,21 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 	end)
 end
 
-local lastAutoClick = 0
+-- Bhop fluide sur Heartbeat lorsque Space est maintenu au sol
 table.insert(Connections, RunService.Heartbeat:Connect(function()
-	if isUnloaded then return end
+	if isUnloaded or not State.Blatant.Bhop then return end
+	if not UserInputService:IsKeyDown(Enum.KeyCode.Space) then return end
 
-	-- Bhop lorsque Space est maintenu au sol
-	if State.Blatant.Bhop and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if hum and hum.Health > 0 and hum.FloorMaterial ~= Enum.Material.Air then
-			hum.Jump = true
-		end
-	end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return end
 
-	-- Auto-clic contrôlé uniquement sur cible visible
-	if State.Blatant.BlatantFullMode and (os.clock() - lastAutoClick) >= 0.12 then
-		local cam = GetCamera()
-		if cam then
-			local targetPart = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
-			if targetPart and IsVisible(cam.CFrame.Position, targetPart, targetPart.Parent) then
-				lastAutoClick = os.clock()
-				pcall(function()
-					if type(mouse1click) == "function" then
-						mouse1click()
-					end
-				end)
-			end
-		end
+	local grounded = (hum.FloorMaterial ~= Enum.Material.Air) or (hum:GetState() == Enum.HumanoidStateType.Running)
+	if grounded then
+		hum.Jump = true
+		pcall(function()
+			hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		end)
 	end
 end))
 
