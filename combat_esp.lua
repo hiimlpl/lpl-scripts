@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Base Blatant + Wall Check + Config)
+-- COMBAT ESP : lpl | Fearless Contract (Safe FireServer Clone + Wall Check)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -611,7 +611,9 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 				if targetPart and IsVisible(origin, targetPart, targetPart.Parent) then
 					local delta = targetPart.Position - origin
 					if delta.Magnitude > 1e-4 then
-						payload.aimDir = delta.Unit
+						local newPayload = table.clone(payload)
+						newPayload.aimDir = delta.Unit
+						args[1] = newPayload
 						return oldNamecall(self, unpack(args))
 					end
 				end
