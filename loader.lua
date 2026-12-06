@@ -1,5 +1,5 @@
 -- ============================================================================
--- LOADER : lpl | Fearless Contract (Multi-Modules)
+-- LOADER : lpl | Fearless Contract (WorkspaceModule + combat_esp.lua)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -7,8 +7,7 @@ if g and type(g.lpl_FearlessCombatCleanup) == "function" then
 	pcall(g.lpl_FearlessCombatCleanup)
 end
 
--- Ajuste ici si tes fichiers sont chargés depuis GitHub/Raw ou en local
-local BaseURL = "" -- ex: "https://raw.githubusercontent.com/<user>/<repo>/main/"
+local BaseURL = "" -- Optionnel : ex. "https://raw.githubusercontent.com/<user>/<repo>/main/"
 
 local function fetchFile(relPath)
 	local clean = tostring(relPath or ""):gsub("^%./", "")
@@ -60,7 +59,6 @@ local HubContext = {
 }
 
 HubContext.Workspace = loadModule("WorkspaceModule.lua", HubContext)
-HubContext.ConfigSystem = loadModule("ConfigSystem.lua", HubContext)
 HubContext.CombatESP = loadModule("combat_esp.lua", HubContext)
 
 return HubContext
