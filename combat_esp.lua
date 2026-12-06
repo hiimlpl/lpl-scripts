@@ -511,6 +511,9 @@ Tabs.Config:AddButton({
 
 local isUnloaded = false
 local Connections = {}
+if g then
+    g.lpl_ActiveConnections = Connections
+end
 
 local function IsTeammate(player)
     if player == LocalPlayer then return true end
@@ -608,8 +611,15 @@ local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1.5
 fovCircle.Filled = false
 fovCircle.NumSides = 64
+if g then
+    g.lpl_ActiveFOVCircle = fovCircle
+end
 
 local ESP_Objects = {}
+if g then
+    g.lpl_ActiveESPObjects = ESP_Objects
+end
+
 local function createESP(plr)
     if plr == LocalPlayer or ESP_Objects[plr] then return end
     local box = Drawing.new("Square")
@@ -631,8 +641,18 @@ end
 local function removeESP(plr)
     local e = ESP_Objects[plr]
     if e then
-        pcall(function() e.Box:Remove() end)
-        pcall(function() e.Text:Remove() end)
+        pcall(function()
+            if e.Box then
+                e.Box.Visible = false
+                e.Box:Remove()
+            end
+        end)
+        pcall(function()
+            if e.Text then
+                e.Text.Visible = false
+                e.Text:Remove()
+            end
+        end)
         ESP_Objects[plr] = nil
     end
 end
@@ -655,8 +675,18 @@ local function UnloadScript()
     table.clear(ESP_Objects)
 
     pcall(function()
-        if fovCircle then fovCircle:Remove() end
+        if fovCircle then
+            fovCircle.Visible = false
+            fovCircle:Remove()
+        end
     end)
+
+    if g then
+        g.lpl_ActiveFOVCircle = nil
+        g.lpl_ActiveESPObjects = nil
+        g.lpl_ActiveConnections = nil
+    end
+
     pcall(function()
         Fluent:Destroy()
     end)
