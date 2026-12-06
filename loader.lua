@@ -1,5 +1,5 @@
 -- ============================================================================
--- LOADER : lpl | Fearless Contract (Local Workspace + Cleanup + Combat ESP)
+-- LOADER : lpl | Fearless Contract
 -- ============================================================================
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -15,37 +15,6 @@ local ConfigDirs = {
 	Configs = "lpl_combat_configs/combat_configs",
 	Autoload = "lpl_combat_configs/combat_autoload.json",
 }
-
-local GLOBAL_IO = {
-	writefile = writefile,
-	readfile = readfile,
-	isfile = isfile,
-	makefolder = makefolder,
-	isfolder = isfolder,
-	listfiles = listfiles,
-	delfile = delfile,
-}
-
-local function getIOFunc(name)
-	if type(GLOBAL_IO[name]) == "function" then
-		return GLOBAL_IO[name]
-	end
-	if type(_G) == "table" and type(_G[name]) == "function" then
-		return _G[name]
-	end
-	if g and type(g[name]) == "function" then
-		return g[name]
-	end
-	return nil
-end
-
-local function sanitizeCfgName(n)
-	local clean = tostring(n or "")
-		:gsub("^%s+", "")
-		:gsub("%s+$", "")
-		:gsub("[^%w_%-]", "_")
-	return clean ~= "" and clean or "default"
-end
 
 local function removeDrawingSafe(obj)
 	if not obj then return end
@@ -98,9 +67,6 @@ local function cleanupOldSession()
 			end
 			g.lpl_ActiveConnections = nil
 		end
-
-		g.lpl_CombatWorkspace = nil
-		g.lpl_WorkspaceModule = nil
 	end
 
 	local roots = {}
@@ -145,18 +111,17 @@ local function cleanupOldSession()
 end
 
 local function loadAutoloadConfigName()
-	local fnIsFile = getIOFunc("isfile")
-	local fnReadFile = getIOFunc("readfile")
-	if type(fnIsFile) == "function" and type(fnReadFile) == "function" then
-		local okEx, exists = pcall(fnIsFile, ConfigDirs.Autoload)
-		if okEx and exists then
-			local okRead, raw = pcall(fnReadFile, ConfigDirs.Autoload)
+	if type(isfile) == "function" and type(readfile) == "function" then
+		local exists = false
+		pcall(function() exists = isfile(ConfigDirs.Autoload) end)
+		if exists then
+			local okRead, raw = pcall(readfile, ConfigDirs.Autoload)
 			if okRead and type(raw) == "string" and raw ~= "" then
 				local okDecode, decoded = pcall(function()
 					return HttpService:JSONDecode(raw)
 				end)
 				if okDecode and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
-					return sanitizeCfgName(decoded.name)
+					return decoded.name
 				end
 			end
 		end
@@ -170,7 +135,7 @@ local function loadAutoloadConfigName()
 			return HttpService:JSONDecode(rawRemote)
 		end)
 		if okDec and type(dec) == "table" and type(dec.name) == "string" and dec.name ~= "" then
-			return sanitizeCfgName(dec.name)
+			return dec.name
 		end
 	end
 
