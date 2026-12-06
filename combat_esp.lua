@@ -495,6 +495,13 @@ ConfigDropdown = Tabs.Config:AddDropdown("ConfigListDropdown", {
 
 Tabs.Config:AddButton({
 	Title = "Create Config",
+	Callback = function()
+		local target = sanitizeCfgName(SelectedConfigName)
+		SelectedConfigName = target
+		local ok, msg = saveConfig(target, true)
+		refreshDropdown(target)
+		notify(ok and ("Created : " .. target) or msg)
+	end,
 	Func = function()
 		local target = sanitizeCfgName(SelectedConfigName)
 		SelectedConfigName = target
@@ -506,6 +513,13 @@ Tabs.Config:AddButton({
 
 Tabs.Config:AddButton({
 	Title = "Overwrite",
+	Callback = function()
+		local target = sanitizeCfgName(SelectedConfigName)
+		SelectedConfigName = target
+		local ok, msg = saveConfig(target, false)
+		refreshDropdown(target)
+		notify(ok and ("Overwritten : " .. target) or msg)
+	end,
 	Func = function()
 		local target = sanitizeCfgName(SelectedConfigName)
 		SelectedConfigName = target
@@ -517,6 +531,10 @@ Tabs.Config:AddButton({
 
 Tabs.Config:AddButton({
 	Title = "Refresh",
+	Callback = function()
+		refreshDropdown(SelectedConfigName)
+		notify("Configs refreshed")
+	end,
 	Func = function()
 		refreshDropdown(SelectedConfigName)
 		notify("Configs refreshed")
@@ -525,6 +543,13 @@ Tabs.Config:AddButton({
 
 Tabs.Config:AddButton({
 	Title = "Auto Load",
+	Callback = function()
+		local target = sanitizeCfgName(SelectedConfigName)
+		SelectedConfigName = target
+		local ok = setAutoloadName(target)
+		refreshDropdown(target)
+		notify(ok and ("Autoload set : " .. target) or "Erreur Autoload")
+	end,
 	Func = function()
 		local target = sanitizeCfgName(SelectedConfigName)
 		SelectedConfigName = target
@@ -717,7 +742,21 @@ local function UnloadScript()
 		g.lpl_ActiveConnections = nil
 	end
 
-	pcall(function() Fluent:Destroy() end)
+	pcall(function()
+		if Window and type(Window.Destroy) == "function" then
+			Window:Destroy()
+		end
+	end)
+	pcall(function()
+		if Fluent and type(Fluent.Destroy) == "function" then
+			Fluent:Destroy()
+		end
+	end)
+	pcall(function()
+		if Window and Window.Instance then
+			Window.Instance:Destroy()
+		end
+	end)
 end
 
 if g then
@@ -742,6 +781,8 @@ end)
 
 Tabs.Config:AddButton({
 	Title = "Unload",
+	Description = "Ferme l'UI et coupe FOV / ESP",
+	Callback = UnloadScript,
 	Func = UnloadScript,
 })
 
