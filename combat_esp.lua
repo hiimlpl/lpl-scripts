@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Local Workspace Config + Clean FOV)
+-- COMBAT ESP : lpl | Fearless Contract
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -12,33 +12,22 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local function GetCamera() return workspace.CurrentCamera end
 
--- Accès direct à l'environnement E/S (Potassium / globals / _G / getgenv)
-local GLOBAL_IO = {
-	writefile = writefile,
-	readfile = readfile,
-	isfile = isfile,
-	makefolder = makefolder,
-	isfolder = isfolder,
-	listfiles = listfiles,
-	delfile = delfile,
+local ConfigDirs = {
+	Root = "lpl_combat_configs",
+	Configs = "lpl_combat_configs/combat_configs",
+	Autoload = "lpl_combat_configs/combat_autoload.json",
 }
 
-local function getIOFunc(name)
-	if type(GLOBAL_IO[name]) == "function" then
-		return GLOBAL_IO[name]
+local function ensureDirs()
+	if type(makefolder) == "function" and type(isfolder) == "function" then
+		pcall(function()
+			if not isfolder(ConfigDirs.Root) then makefolder(ConfigDirs.Root) end
+		end)
+		pcall(function()
+			if not isfolder(ConfigDirs.Configs) then makefolder(ConfigDirs.Configs) end
+		end)
 	end
-	if type(_G) == "table" and type(_G[name]) == "function" then
-		return _G[name]
-	end
-	if g and type(g[name]) == "function" then
-		return g[name]
-	end
-	return nil
 end
-
--- Module Workspace local (aucune dépendance GitHub obligatoire)
-local LocalWorkspace = {}
-LocalWorkspace.__index = LocalWorkspace
 
 local function sanitizeCfgName(n)
 	local clean = tostring(n or "")
@@ -46,6 +35,10 @@ local function sanitizeCfgName(n)
 		:gsub("%s+$", "")
 		:gsub("[^%w_%-]", "_")
 	return clean ~= "" and clean or "default"
+end
+
+local function getCfgPath(name)
+	return ConfigDirs.Configs .. "/" .. sanitizeCfgName(name) .. ".json"
 end
 
 local function serializeValue(val)
@@ -83,169 +76,6 @@ local function deserializeValue(val)
 	return val
 end
 
-function LocalWorkspace.new(rootFolder)
-	local self = setmetatable({}, LocalWorkspace)
-	self.Root = rootFolder or "lpl_combat_configs"
-	self.ConfigsDir = self.Root .. "/combat_configs"
-	self.AutoloadFile = self.Root .. "/combat_autoload.json"
-	self.Providers = {}
-	self:EnsureDirs()
-	return self
-end
-
-function LocalWorkspace:EnsureDirs()
-	local mk = getIOFunc("makefolder")
-	local isf = getIOFunc("isfolder")
-	if type(mk) == "function" and type(isf) == "function" then
-		pcall(function()
-			if not isf(self.Root) then mk(self.Root) end
-		end)
-		pcall(function()
-			if not isf(self.ConfigsDir) then mk(self.ConfigsDir) end
-		end)
-	end
-end
-
-function LocalWorkspace:GetConfigPath(name)
-	return self.ConfigsDir .. "/" .. sanitizeCfgName(name) .. ".json"
-end
-
-function LocalWorkspace:Exists(name)
-	local isf = getIOFunc("isfile")
-	if type(isf) ~= "function" then return false end
-	local ok, res = pcall(isf, self:GetConfigPath(name))
-	return ok and res == true
-end
-
-function LocalWorkspace:Register(key, getter, setter)
-	self.Providers[key] = { Get = getter, Set = setter }
-end
-
-function LocalWorkspace:List()
-	self:EnsureDirs()
-	local names, seen = {}, {}
-	local lf = getIOFunc("listfiles")
-	if type(lf) == "function" then
-		local ok, files = pcall(lf, self.ConfigsDir)
-		if ok and type(files) == "table" then
-			for _, filePath in ipairs(files) do
-				local base = tostring(filePath):match("([^/\\]+)%.json$")
-				if base and base ~= "" and not seen[base] then
-					seen[base] = true
-					table.insert(names, base)
-				end
-			end
-		end
-	end
-	table.sort(names)
-	if #names == 0 then
-		table.insert(names, "default")
-	end
-	return names
-end
-
-function LocalWorkspace:Overwrite(name)
-	local wf = getIOFunc("writefile")
-	if type(wf) ~= "function" then
-		return false, "writefile indisponible"
-	end
-	self:EnsureDirs()
-	local target = sanitizeCfgName(name)
-	local payload = {}
-	for key, item in pairs(self.Providers) do
-		local ok, val = pcall(item.Get)
-		if ok then
-			payload[key] = serializeValue(val)
-		end
-	end
-	local okEnc, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
-	if not okEnc or type(encoded) ~= "string" then
-		return false, "Erreur JSONEncode"
-	end
-	local okW, errW = pcall(wf, self:GetConfigPath(target), encoded)
-	if not okW then
-		return false, tostring(errW)
-	end
-	return true, target
-end
-
-function LocalWorkspace:Create(name)
-	local target = sanitizeCfgName(name)
-	if self:Exists(target) then
-		return false, "Config déjà existante : " .. target
-	end
-	return self:Overwrite(target)
-end
-
-function LocalWorkspace:Load(name)
-	local isf = getIOFunc("isfile")
-	local rf = getIOFunc("readfile")
-	if type(isf) ~= "function" or type(rf) ~= "function" then
-		return false
-	end
-	self:EnsureDirs()
-	local target = sanitizeCfgName(name)
-	local path = self:GetConfigPath(target)
-	if not self:Exists(target) then
-		return false
-	end
-	local okR, raw = pcall(rf, path)
-	if not okR or type(raw) ~= "string" or raw == "" then
-		return false
-	end
-	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if not okD or type(decoded) ~= "table" then
-		return false
-	end
-	for key, rawVal in pairs(decoded) do
-		local item = self.Providers[key]
-		if item and type(item.Set) == "function" then
-			pcall(item.Set, deserializeValue(rawVal))
-		end
-	end
-	return true
-end
-
-function LocalWorkspace:GetAutoload()
-	local isf = getIOFunc("isfile")
-	local rf = getIOFunc("readfile")
-	if type(isf) ~= "function" or type(rf) ~= "function" then
-		return nil
-	end
-	local okEx, exists = pcall(isf, self.AutoloadFile)
-	if not okEx or not exists then
-		return nil
-	end
-	local okR, raw = pcall(rf, self.AutoloadFile)
-	if not okR or type(raw) ~= "string" or raw == "" then
-		return nil
-	end
-	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-	if okD and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
-		return sanitizeCfgName(decoded.name)
-	end
-	return nil
-end
-
-function LocalWorkspace:SetAutoload(name)
-	local wf = getIOFunc("writefile")
-	if type(wf) ~= "function" then
-		return false
-	end
-	self:EnsureDirs()
-	local target = sanitizeCfgName(name)
-	local okSave = self:Overwrite(target)
-	if not okSave then
-		return false
-	end
-	local okW = pcall(wf, self.AutoloadFile, HttpService:JSONEncode({ name = target }))
-	return okW
-end
-
-local Workspace = LocalWorkspace.new("lpl_combat_configs")
-if g then g.lpl_CombatWorkspace = Workspace end
-
--- Chargement Fluent UI
 local function loadFluent()
 	local urls = {
 		"https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua",
@@ -317,8 +147,6 @@ local State = {
 		SelectedSkin = "Default",
 	},
 }
-
-local SelectedConfigName = Workspace:GetAutoload() or (g and g.lpl_ActiveAutoloadConfig) or "default"
 
 local function notify(msg)
 	pcall(function()
@@ -469,7 +297,6 @@ Tabs.Skins:AddDropdown("SkinSelector", {
 	end,
 })
 
--- Synchronisation State <-> UI
 local function syncUIWithState()
 	pcall(function()
 		if Options.AimbotEnabled then Options.AimbotEnabled:SetValue(State.Aimbot.Enabled) end
@@ -499,63 +326,126 @@ local function syncUIWithState()
 	end
 end
 
--- Enregistrement des sections dans LocalWorkspace
-Workspace:Register("Aimbot", function()
-	return State.Aimbot
-end, function(v)
-	if type(v) == "table" then
-		if type(v.Enabled) == "boolean" then State.Aimbot.Enabled = v.Enabled end
-		if type(v.ShowFOV) == "boolean" then State.Aimbot.ShowFOV = v.ShowFOV end
-		if tonumber(v.FOVRadius) then State.Aimbot.FOVRadius = tonumber(v.FOVRadius) end
-		if tonumber(v.Smoothness) then State.Aimbot.Smoothness = tonumber(v.Smoothness) end
-		if type(v.TeamCheck) == "boolean" then State.Aimbot.TeamCheck = v.TeamCheck end
-		if typeof(v.HoldKey) == "EnumItem" then State.Aimbot.HoldKey = v.HoldKey end
-		if typeof(v.FOVColor) == "Color3" then State.Aimbot.FOVColor = v.FOVColor end
+-- Gestion des fichiers de config en local
+local function listConfigs()
+	ensureDirs()
+	local names, seen = {}, {}
+	if type(listfiles) == "function" then
+		local ok, files = pcall(listfiles, ConfigDirs.Configs)
+		if ok and type(files) == "table" then
+			for _, filePath in ipairs(files) do
+				local base = tostring(filePath):match("([^/\\]+)%.json$")
+				if base and base ~= "" and not seen[base] then
+					seen[base] = true
+					table.insert(names, base)
+				end
+			end
+		end
 	end
-end)
-
-Workspace:Register("Blatant", function()
-	return State.Blatant
-end, function(v)
-	if type(v) == "table" then
-		if type(v.BlatantFullMode) == "boolean" then State.Blatant.BlatantFullMode = v.BlatantFullMode end
-		if type(v.AutoWall) == "boolean" then State.Blatant.AutoWall = v.AutoWall end
-		if tonumber(v.BlatantFOV) then State.Blatant.BlatantFOV = tonumber(v.BlatantFOV) end
-		if type(v.SilentAimHeadOnly) == "boolean" then State.Blatant.SilentAimHeadOnly = v.SilentAimHeadOnly end
+	table.sort(names)
+	if #names == 0 then
+		table.insert(names, "default")
 	end
-end)
+	return names
+end
 
-Workspace:Register("ESP", function()
-	return State.ESP
-end, function(v)
-	if type(v) == "table" then
-		if type(v.Enabled) == "boolean" then State.ESP.Enabled = v.Enabled end
-		if type(v.ShowBoxes) == "boolean" then State.ESP.ShowBoxes = v.ShowBoxes end
-		if type(v.ShowNames) == "boolean" then State.ESP.ShowNames = v.ShowNames end
-		if type(v.ShowDistance) == "boolean" then State.ESP.ShowDistance = v.ShowDistance end
-		if type(v.TeamCheck) == "boolean" then State.ESP.TeamCheck = v.TeamCheck end
-		if typeof(v.ESPColor) == "Color3" then State.ESP.ESPColor = v.ESPColor end
+local function saveConfig(name, onlyIfMissing)
+	if type(writefile) ~= "function" then
+		return false, "writefile indisponible"
 	end
-end)
-
-Workspace:Register("Skins", function()
-	return State.Skins
-end, function(v)
-	if type(v) == "table" then
-		if type(v.Enabled) == "boolean" then State.Skins.Enabled = v.Enabled end
-		if type(v.SelectedSkin) == "string" then State.Skins.SelectedSkin = v.SelectedSkin end
+	ensureDirs()
+	local target = sanitizeCfgName(name)
+	local path = getCfgPath(target)
+	if onlyIfMissing and type(isfile) == "function" then
+		local okEx, exists = pcall(isfile, path)
+		if okEx and exists then
+			return false, "Config déjà existante : " .. target
+		end
 	end
-end)
+	local payload = serializeValue(State)
+	local okEnc, encoded = pcall(HttpService.JSONEncode, HttpService, payload)
+	if not okEnc or type(encoded) ~= "string" then
+		return false, "Erreur encodage JSON"
+	end
+	local okW, errW = pcall(writefile, path, encoded)
+	if not okW then
+		return false, tostring(errW)
+	end
+	return true, target
+end
 
--- UI Config (Local Workspace)
+local function loadConfig(name)
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then
+		return false
+	end
+	local target = sanitizeCfgName(name)
+	local path = getCfgPath(target)
+	local okEx, exists = pcall(isfile, path)
+	if not okEx or not exists then
+		return false
+	end
+	local okR, raw = pcall(readfile, path)
+	if not okR or type(raw) ~= "string" or raw == "" then
+		return false
+	end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not okD or type(decoded) ~= "table" then
+		return false
+	end
+	local restored = deserializeValue(decoded)
+	for secKey, secVal in pairs(restored) do
+		if type(State[secKey]) == "table" and type(secVal) == "table" then
+			for k, v in pairs(secVal) do
+				if State[secKey][k] ~= nil then
+					State[secKey][k] = v
+				end
+			end
+		end
+	end
+	return true
+end
+
+local function getAutoloadName()
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then
+		return nil
+	end
+	local okEx, exists = pcall(isfile, ConfigDirs.Autoload)
+	if not okEx or not exists then
+		return nil
+	end
+	local okR, raw = pcall(readfile, ConfigDirs.Autoload)
+	if not okR or type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local okD, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if okD and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
+		return sanitizeCfgName(decoded.name)
+	end
+	return nil
+end
+
+local function setAutoloadName(name)
+	if type(writefile) ~= "function" then
+		return false
+	end
+	local target = sanitizeCfgName(name)
+	local okSave = saveConfig(target, false)
+	if not okSave then
+		return false
+	end
+	return pcall(writefile, ConfigDirs.Autoload, HttpService:JSONEncode({ name = target }))
+end
+
+local SelectedConfigName = getAutoloadName() or (g and g.lpl_ActiveAutoloadConfig) or "default"
+
 local AutoloadParagraph = Tabs.Config:AddParagraph({
-	Title = "Local Workspace & Autoload",
-	Content = "Folder: " .. Workspace.ConfigsDir .. "\nAutoload: none",
+	Title = "Workspace & Autoload",
+	Content = "Folder: " .. ConfigDirs.Configs .. "\nAutoload: none",
 })
 
 local function refreshAutoloadStatus()
-	local autoCfg = Workspace:GetAutoload()
-	local txt = string.format("Folder: %s\nAutoload: %s", Workspace.ConfigsDir, autoCfg or "none")
+	local autoCfg = getAutoloadName()
+	local txt = string.format("Folder: %s\nAutoload: %s", ConfigDirs.Configs, autoCfg or "none")
 	pcall(function()
 		AutoloadParagraph:SetDesc(txt)
 	end)
@@ -564,7 +454,7 @@ end
 local ConfigDropdown
 
 local function refreshDropdown(sel)
-	local vals = Workspace:List()
+	local vals = listConfigs()
 	local target = sel and sanitizeCfgName(sel) or SelectedConfigName
 	pcall(function()
 		if ConfigDropdown then
@@ -588,14 +478,14 @@ Tabs.Config:AddInput("ConfigNameInput", {
 
 ConfigDropdown = Tabs.Config:AddDropdown("ConfigListDropdown", {
 	Title = "Config list",
-	Values = Workspace:List(),
+	Values = listConfigs(),
 	Multi = false,
 	Default = SelectedConfigName,
 	Callback = function(v)
 		if v and tostring(v) ~= "" then
 			local clean = sanitizeCfgName(v)
 			SelectedConfigName = clean
-			if Workspace:Load(clean) then
+			if loadConfig(clean) then
 				syncUIWithState()
 				notify("Loaded : " .. clean)
 			end
@@ -608,7 +498,7 @@ Tabs.Config:AddButton({
 	Func = function()
 		local target = sanitizeCfgName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok, msg = Workspace:Create(target)
+		local ok, msg = saveConfig(target, true)
 		refreshDropdown(target)
 		notify(ok and ("Created : " .. target) or msg)
 	end,
@@ -619,7 +509,7 @@ Tabs.Config:AddButton({
 	Func = function()
 		local target = sanitizeCfgName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok, msg = Workspace:Overwrite(target)
+		local ok, msg = saveConfig(target, false)
 		refreshDropdown(target)
 		notify(ok and ("Overwritten : " .. target) or msg)
 	end,
@@ -638,7 +528,7 @@ Tabs.Config:AddButton({
 	Func = function()
 		local target = sanitizeCfgName(SelectedConfigName)
 		SelectedConfigName = target
-		local ok = Workspace:SetAutoload(target)
+		local ok = setAutoloadName(target)
 		refreshDropdown(target)
 		notify(ok and ("Autoload set : " .. target) or "Erreur Autoload")
 	end,
@@ -825,7 +715,6 @@ local function UnloadScript()
 		g.lpl_ActiveFOVCircle = nil
 		g.lpl_ActiveESPObjects = nil
 		g.lpl_ActiveConnections = nil
-		g.lpl_CombatWorkspace = nil
 	end
 
 	pcall(function() Fluent:Destroy() end)
@@ -836,7 +725,6 @@ if g then
 	g.lpl_FearlessCombatCleanup = UnloadScript
 end
 
--- Détection fermeture fenêtre Fluent
 task.spawn(function()
 	local gui = Window and (Window.Instance or Window.Root or Window.ScreenGui)
 	if typeof(gui) == "Instance" then
@@ -950,9 +838,8 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 end)
 
 task.defer(function()
-	local autoName = Workspace:GetAutoload()
-	if autoName then
-		Workspace:Load(autoName)
+	local autoName = getAutoloadName()
+	if autoName and loadConfig(autoName) then
 		SelectedConfigName = autoName
 		syncUIWithState()
 	end
