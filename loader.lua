@@ -1,5 +1,5 @@
 -- ============================================================================
--- LOADER : lpl | Fearless Contract (Repo + Workspace + Cleanup)
+-- LOADER : lpl | Fearless Contract (Local Workspace + Cleanup + Combat ESP)
 -- ============================================================================
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -8,12 +8,44 @@ local RunService = game:GetService("RunService")
 local g = (type(getgenv) == "function") and getgenv() or nil
 local REPO_RAW_BASE = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main"
 local COMBAT_ESP_URL = REPO_RAW_BASE .. "/combat_esp.lua"
+local REPO_AUTOLOAD_URL = REPO_RAW_BASE .. "/configs/autoload.json"
 
 local ConfigDirs = {
 	Root = "lpl_combat_configs",
 	Configs = "lpl_combat_configs/combat_configs",
 	Autoload = "lpl_combat_configs/combat_autoload.json",
 }
+
+local GLOBAL_IO = {
+	writefile = writefile,
+	readfile = readfile,
+	isfile = isfile,
+	makefolder = makefolder,
+	isfolder = isfolder,
+	listfiles = listfiles,
+	delfile = delfile,
+}
+
+local function getIOFunc(name)
+	if type(GLOBAL_IO[name]) == "function" then
+		return GLOBAL_IO[name]
+	end
+	if type(_G) == "table" and type(_G[name]) == "function" then
+		return _G[name]
+	end
+	if g and type(g[name]) == "function" then
+		return g[name]
+	end
+	return nil
+end
+
+local function sanitizeCfgName(n)
+	local clean = tostring(n or "")
+		:gsub("^%s+", "")
+		:gsub("%s+$", "")
+		:gsub("[^%w_%-]", "_")
+	return clean ~= "" and clean or "default"
+end
 
 local function removeDrawingSafe(obj)
 	if not obj then return end
@@ -66,6 +98,9 @@ local function cleanupOldSession()
 			end
 			g.lpl_ActiveConnections = nil
 		end
+
+		g.lpl_CombatWorkspace = nil
+		g.lpl_WorkspaceModule = nil
 	end
 
 	local roots = {}
@@ -110,31 +145,32 @@ local function cleanupOldSession()
 end
 
 local function loadAutoloadConfigName()
-	if type(isfile) == "function" and type(readfile) == "function" then
-		local exists = false
-		pcall(function() exists = isfile(ConfigDirs.Autoload) end)
-		if exists then
-			local okRead, raw = pcall(readfile, ConfigDirs.Autoload)
+	local fnIsFile = getIOFunc("isfile")
+	local fnReadFile = getIOFunc("readfile")
+	if type(fnIsFile) == "function" and type(fnReadFile) == "function" then
+		local okEx, exists = pcall(fnIsFile, ConfigDirs.Autoload)
+		if okEx and exists then
+			local okRead, raw = pcall(fnReadFile, ConfigDirs.Autoload)
 			if okRead and type(raw) == "string" and raw ~= "" then
 				local okDecode, decoded = pcall(function()
 					return HttpService:JSONDecode(raw)
 				end)
 				if okDecode and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
-					return decoded.name
+					return sanitizeCfgName(decoded.name)
 				end
 			end
 		end
 	end
 
 	local okHttp, rawRemote = pcall(function()
-		return game:HttpGet(REPO_RAW_BASE .. "/configs/autoload.json?t=" .. tostring(os.time()))
+		return game:HttpGet(REPO_AUTOLOAD_URL .. "?t=" .. tostring(os.time()))
 	end)
 	if okHttp and type(rawRemote) == "string" and rawRemote ~= "" then
 		local okDec, dec = pcall(function()
 			return HttpService:JSONDecode(rawRemote)
 		end)
 		if okDec and type(dec) == "table" and type(dec.name) == "string" and dec.name ~= "" then
-			return dec.name
+			return sanitizeCfgName(dec.name)
 		end
 	end
 
