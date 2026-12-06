@@ -1,46 +1,43 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Zero HookMeta + Safe RenderStepped)
+-- ESP HUB : lpl | Fearless Contract (Wall Check + Team Check + Server Hop/Rejoin)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 
 local LocalPlayer = Players.LocalPlayer
-local function GetCamera() return workspace.CurrentCamera end
+local function GetCamera()
+	return workspace.CurrentCamera
+end
 
+-- Nettoyage propre d'une instance précédente sans toucher aux métatables
 if g then
-	g.lpl_IsUnloaded = true
-	if type(g.lpl_ActiveConnections) == "table" then
-		for _, c in ipairs(g.lpl_ActiveConnections) do
-			pcall(function() c:Disconnect() end)
+	g.lpl_ESPIsUnloaded = true
+	if type(g.lpl_ESPConnections) == "table" then
+		for _, conn in ipairs(g.lpl_ESPConnections) do
+			pcall(function() conn:Disconnect() end)
 		end
-		table.clear(g.lpl_ActiveConnections)
+		table.clear(g.lpl_ESPConnections)
 	end
-	if type(g.lpl_ActiveESPObjects) == "table" then
-		for plr, e in pairs(g.lpl_ActiveESPObjects) do
-			if e then
+	if type(g.lpl_ESPObjects) == "table" then
+		for plr, entry in pairs(g.lpl_ESPObjects) do
+			if entry then
 				pcall(function()
-					if e.Box then e.Box.Visible = false; if e.Box.Remove then e.Box:Remove() end end
-					if e.Text then e.Text.Visible = false; if e.Text.Remove then e.Text:Remove() end end
+					if entry.Box then entry.Box.Visible = false; if entry.Box.Remove then entry.Box:Remove() end end
+					if entry.Text then entry.Text.Visible = false; if entry.Text.Remove then entry.Text:Remove() end end
 				end)
 			end
-			g.lpl_ActiveESPObjects[plr] = nil
+			g.lpl_ESPObjects[plr] = nil
 		end
-	end
-	if g.lpl_ActiveFOVCircle then
-		pcall(function()
-			g.lpl_ActiveFOVCircle.Visible = false
-			if g.lpl_ActiveFOVCircle.Remove then g.lpl_ActiveFOVCircle:Remove() end
-		end)
-		g.lpl_ActiveFOVCircle = nil
 	end
 end
 
 local isUnloaded = false
-if g then g.lpl_IsUnloaded = false end
+if g then g.lpl_ESPIsUnloaded = false end
 local Connections = {}
+if g then g.lpl_ESPConnections = Connections end
 
 local ConfigDirs = {
 	Root = "lpl_combat_configs",
@@ -130,58 +127,32 @@ end
 
 local Window = Fluent:CreateWindow({
 	Title = "lpl | Fearless Contract",
-	SubTitle = "Fluent UI",
+	SubTitle = "ESP Hub",
 	TabWidth = 155,
-	Size = UDim2.fromOffset(580, 440),
+	Size = UDim2.fromOffset(560, 420),
 	Acrylic = false,
 	Theme = "Dark",
 	MinimizeKey = Enum.KeyCode.RightShift,
 })
 
 local Tabs = {
-	Aimbot = Window:AddTab({ Title = "Aimbot", Icon = "" }),
-	SilentAim = Window:AddTab({ Title = "Silent Aim", Icon = "" }),
-	Blatant = Window:AddTab({ Title = "Blatant", Icon = "" }),
 	ESP = Window:AddTab({ Title = "ESP", Icon = "" }),
-	Skins = Window:AddTab({ Title = "Skins", Icon = "" }),
+	Server = Window:AddTab({ Title = "Server", Icon = "" }),
 	Config = Window:AddTab({ Title = "Config", Icon = "" }),
 }
 
 local Options = Fluent.Options
 
 local State = {
-	Aimbot = {
-		Enabled = false,
-		ShowFOV = true,
-		FOVRadius = 110,
-		Smoothness = 0.25,
-		TeamCheck = true,
-		HoldKey = Enum.KeyCode.Underscore,
-		FOVColor = Color3.fromRGB(255, 255, 255),
-	},
-	SilentAim = {
-		Enabled = false,
-		FOVRadius = 130,
-		HitChance = 100,
-		TargetPart = "Head",
-		TeamCheck = true,
-	},
-	Blatant = {
-		BlatantFullMode = false,
-		WallCheck = true,
-		BlatantFOV = 118,
-	},
 	ESP = {
 		Enabled = true,
 		ShowBoxes = true,
 		ShowNames = true,
 		ShowDistance = true,
 		TeamCheck = true,
-		ESPColor = Color3.fromRGB(255, 65, 65),
-	},
-	Skins = {
-		Enabled = false,
-		SelectedSkin = "Default",
+		WallCheck = true,
+		VisibleColor = Color3.fromRGB(65, 255, 120),
+		HiddenColor = Color3.fromRGB(255, 65, 65),
 	},
 }
 
@@ -195,91 +166,68 @@ local function notify(msg)
 	end)
 end
 
--- UI Aimbot
-Tabs.Aimbot:AddToggle("AimbotEnabled", {
-	Title = "Enable Aimbot",
-	Default = State.Aimbot.Enabled,
-	Callback = function(v) State.Aimbot.Enabled = v end,
-})
-Tabs.Aimbot:AddToggle("AimbotShowFOV", {
-	Title = "Show FOV",
-	Default = State.Aimbot.ShowFOV,
-	Callback = function(v) State.Aimbot.ShowFOV = v end,
-})
-Tabs.Aimbot:AddSlider("AimbotFOV", {
-	Title = "FOV Radius",
-	Default = State.Aimbot.FOVRadius,
-	Min = 20, Max = 400, Rounding = 0,
-	Callback = function(v) State.Aimbot.FOVRadius = v end,
-})
-Tabs.Aimbot:AddSlider("AimbotSmooth", {
-	Title = "Smoothness",
-	Default = State.Aimbot.Smoothness,
-	Min = 0.05, Max = 1, Rounding = 2,
-	Callback = function(v) State.Aimbot.Smoothness = v end,
-})
-Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
-	Title = "Team Check",
-	Default = State.Aimbot.TeamCheck,
-	Callback = function(v) State.Aimbot.TeamCheck = v end,
-})
+-- Logique Team Check & Wall Check
+local function IsTeammate(player)
+	if player == LocalPlayer then
+		return true
+	end
+	if LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team then
+		return true
+	end
+	if LocalPlayer.Team == nil and player.Team == nil then
+		if not LocalPlayer.Neutral and not player.Neutral and LocalPlayer.TeamColor == player.TeamColor then
+			return true
+		end
+	end
+	return false
+end
 
--- UI Silent Aim
-Tabs.SilentAim:AddToggle("SilentAimEnabled", {
-	Title = "Enable Silent Aim",
-	Default = State.SilentAim.Enabled,
-	Callback = function(v) State.SilentAim.Enabled = v end,
-})
-Tabs.SilentAim:AddSlider("SilentAimFOV", {
-	Title = "Silent FOV Radius",
-	Default = State.SilentAim.FOVRadius,
-	Min = 20, Max = 600, Rounding = 0,
-	Callback = function(v) State.SilentAim.FOVRadius = v end,
-})
-Tabs.SilentAim:AddSlider("SilentAimHitChance", {
-	Title = "Hit Chance (%)",
-	Default = State.SilentAim.HitChance,
-	Min = 1, Max = 100, Rounding = 0,
-	Callback = function(v) State.SilentAim.HitChance = v end,
-})
-Tabs.SilentAim:AddDropdown("SilentAimTargetPart", {
-	Title = "Target Part",
-	Values = { "Head", "HumanoidRootPart" },
-	Multi = false,
-	Default = State.SilentAim.TargetPart,
-	Callback = function(v)
-		if v then State.SilentAim.TargetPart = tostring(v) end
-	end,
-})
-Tabs.SilentAim:AddToggle("SilentAimTeamCheck", {
-	Title = "Team Check",
-	Default = State.SilentAim.TeamCheck,
-	Callback = function(v) State.SilentAim.TeamCheck = v end,
-})
+local function IsTargetVisible(originPos, targetPart, targetCharacter)
+	if not State.ESP.WallCheck then
+		return true
+	end
+	if not originPos or not targetPart then
+		return false
+	end
 
--- UI Blatant (Wall Check sous Blatant)
-Tabs.Blatant:AddToggle("BlatantFullMode", {
-	Title = "Blatant Mode (Head Lock)",
-	Default = State.Blatant.BlatantFullMode,
-	Callback = function(v) State.Blatant.BlatantFullMode = v end,
-})
-Tabs.Blatant:AddToggle("BlatantWallCheck", {
-	Title = "Wall Check",
-	Default = State.Blatant.WallCheck,
-	Callback = function(v) State.Blatant.WallCheck = v end,
-})
-Tabs.Blatant:AddSlider("BlatantFOV", {
-	Title = "Blatant FOV",
-	Default = State.Blatant.BlatantFOV,
-	Min = 20, Max = 600, Rounding = 0,
-	Callback = function(v) State.Blatant.BlatantFOV = v end,
-})
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {}
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
+	end
+	local cam = GetCamera()
+	if cam then
+		table.insert(ignoreList, cam)
+	end
+	params.FilterDescendantsInstances = ignoreList
+
+	local direction = targetPart.Position - originPos
+	local result = workspace:Raycast(originPos, direction, params)
+	if not result then
+		return true
+	end
+	if targetCharacter and result.Instance:IsDescendantOf(targetCharacter) then
+		return true
+	end
+	return false
+end
 
 -- UI ESP
 Tabs.ESP:AddToggle("ESPEnabled", {
 	Title = "Enable ESP",
 	Default = State.ESP.Enabled,
 	Callback = function(v) State.ESP.Enabled = v end,
+})
+Tabs.ESP:AddToggle("ESPTeamCheck", {
+	Title = "Team Check",
+	Default = State.ESP.TeamCheck,
+	Callback = function(v) State.ESP.TeamCheck = v end,
+})
+Tabs.ESP:AddToggle("ESPWallCheck", {
+	Title = "Wall Check",
+	Default = State.ESP.WallCheck,
+	Callback = function(v) State.ESP.WallCheck = v end,
 })
 Tabs.ESP:AddToggle("ESPBoxes", {
 	Title = "2D Boxes",
@@ -296,58 +244,115 @@ Tabs.ESP:AddToggle("ESPDistance", {
 	Default = State.ESP.ShowDistance,
 	Callback = function(v) State.ESP.ShowDistance = v end,
 })
-Tabs.ESP:AddToggle("ESPTeamCheck", {
-	Title = "Team Check",
-	Default = State.ESP.TeamCheck,
-	Callback = function(v) State.ESP.TeamCheck = v end,
-})
 
--- UI Skins
-Tabs.Skins:AddToggle("SkinsEnabled", {
-	Title = "Enable Skins",
-	Default = State.Skins.Enabled,
-	Callback = function(v) State.Skins.Enabled = v end,
-})
-Tabs.Skins:AddDropdown("SkinSelector", {
-	Title = "Skin Preset",
-	Values = { "Default", "Gold", "Dark Matter", "Crimson" },
-	Multi = false,
-	Default = State.Skins.SelectedSkin,
-	Callback = function(v)
-		if v then State.Skins.SelectedSkin = tostring(v) end
-	end,
-})
-
-local function syncUIWithState()
-	pcall(function()
-		if Options.AimbotEnabled then Options.AimbotEnabled:SetValue(State.Aimbot.Enabled) end
-		if Options.AimbotShowFOV then Options.AimbotShowFOV:SetValue(State.Aimbot.ShowFOV) end
-		if Options.AimbotFOV then Options.AimbotFOV:SetValue(State.Aimbot.FOVRadius) end
-		if Options.AimbotSmooth then Options.AimbotSmooth:SetValue(State.Aimbot.Smoothness) end
-		if Options.AimbotTeamCheck then Options.AimbotTeamCheck:SetValue(State.Aimbot.TeamCheck) end
-
-		if Options.SilentAimEnabled then Options.SilentAimEnabled:SetValue(State.SilentAim.Enabled) end
-		if Options.SilentAimFOV then Options.SilentAimFOV:SetValue(State.SilentAim.FOVRadius) end
-		if Options.SilentAimHitChance then Options.SilentAimHitChance:SetValue(State.SilentAim.HitChance) end
-		if Options.SilentAimTargetPart then Options.SilentAimTargetPart:SetValue(State.SilentAim.TargetPart) end
-		if Options.SilentAimTeamCheck then Options.SilentAimTeamCheck:SetValue(State.SilentAim.TeamCheck) end
-
-		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
-		if Options.BlatantWallCheck then Options.BlatantWallCheck:SetValue(State.Blatant.WallCheck) end
-		if Options.BlatantFOV then Options.BlatantFOV:SetValue(State.Blatant.BlatantFOV) end
-
-		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
-		if Options.ESPBoxes then Options.ESPBoxes:SetValue(State.ESP.ShowBoxes) end
-		if Options.ESPNames then Options.ESPNames:SetValue(State.ESP.ShowNames) end
-		if Options.ESPDistance then Options.ESPDistance:SetValue(State.ESP.ShowDistance) end
-		if Options.ESPTeamCheck then Options.ESPTeamCheck:SetValue(State.ESP.TeamCheck) end
-
-		if Options.SkinsEnabled then Options.SkinsEnabled:SetValue(State.Skins.Enabled) end
-		if Options.SkinSelector then Options.SkinSelector:SetValue(State.Skins.SelectedSkin) end
+-- Server Hop & Rejoin
+local function rejoinServer()
+	notify("Rejoin en cours...")
+	task.spawn(function()
+		local ok, err = pcall(function()
+			if #Players:GetPlayers() <= 1 then
+				LocalPlayer:Kick("\nRejoining...")
+				task.wait(0.1)
+				TeleportService:Teleport(game.PlaceId, LocalPlayer)
+			else
+				TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+			end
+		end)
+		if not ok then
+			pcall(function()
+				TeleportService:Teleport(game.PlaceId, LocalPlayer)
+			end)
+			if err then
+				notify("Erreur Rejoin : " .. tostring(err))
+			end
+		end
 	end)
 end
 
--- Gestion des fichiers de config en local
+local function serverHop()
+	notify("Recherche d'un autre serveur...")
+	task.spawn(function()
+		local servers = {}
+		local cursor = ""
+		local placeId = game.PlaceId
+		local currentJobId = game.JobId
+
+		for _ = 1, 5 do
+			local url = string.format(
+				"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
+				placeId,
+				cursor ~= "" and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+			)
+			local okGet, raw = pcall(function()
+				return game:HttpGet(url)
+			end)
+			if not okGet or type(raw) ~= "string" then
+				break
+			end
+			local okDec, data = pcall(HttpService.JSONDecode, HttpService, raw)
+			if not okDec or type(data) ~= "table" or type(data.data) ~= "table" then
+				break
+			end
+
+			for _, srv in ipairs(data.data) do
+				if type(srv) == "table"
+					and type(srv.id) == "string"
+					and srv.id ~= currentJobId
+					and tonumber(srv.playing)
+					and tonumber(srv.maxPlayers)
+					and srv.playing < srv.maxPlayers
+				then
+					table.insert(servers, srv.id)
+				end
+			end
+
+			if type(data.nextPageCursor) == "string" and data.nextPageCursor ~= "" then
+				cursor = data.nextPageCursor
+			else
+				break
+			end
+		end
+
+		if #servers > 0 then
+			local chosenId = servers[math.random(1, #servers)]
+			pcall(function()
+				TeleportService:TeleportToPlaceInstance(placeId, chosenId, LocalPlayer)
+			end)
+		else
+			notify("Aucun autre serveur trouvé, essai Rejoin...")
+			pcall(function()
+				TeleportService:Teleport(placeId, LocalPlayer)
+			end)
+		end
+	end)
+end
+
+Tabs.Server:AddButton({
+	Title = "Server Hop",
+	Description = "Change vers un autre serveur public",
+	Callback = serverHop,
+	Func = serverHop,
+})
+
+Tabs.Server:AddButton({
+	Title = "Rejoin",
+	Description = "Reconnecte au serveur actuel",
+	Callback = rejoinServer,
+	Func = rejoinServer,
+})
+
+-- Sync UI & Configs locales
+local function syncUIWithState()
+	pcall(function()
+		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
+		if Options.ESPTeamCheck then Options.ESPTeamCheck:SetValue(State.ESP.TeamCheck) end
+		if Options.ESPWallCheck then Options.ESPWallCheck:SetValue(State.ESP.WallCheck) end
+		if Options.ESPBoxes then Options.ESPBoxes:SetValue(State.ESP.ShowBoxes) end
+		if Options.ESPNames then Options.ESPNames:SetValue(State.ESP.ShowNames) end
+		if Options.ESPDistance then Options.ESPDistance:SetValue(State.ESP.ShowDistance) end
+	end)
+end
+
 local function listConfigs()
 	ensureDirs()
 	local names, seen = {}, {}
@@ -457,7 +462,7 @@ local function setAutoloadName(name)
 	return pcall(writefile, ConfigDirs.Autoload, HttpService:JSONEncode({ name = target }))
 end
 
-local SelectedConfigName = getAutoloadName() or (g and g.lpl_ActiveAutoloadConfig) or "default"
+local SelectedConfigName = getAutoloadName() or "default"
 
 local AutoloadParagraph = Tabs.Config:AddParagraph({
 	Title = "Workspace & Autoload",
@@ -580,8 +585,7 @@ Tabs.Config:AddButton({
 	end,
 })
 
-if g then g.lpl_ActiveConnections = Connections end
-
+-- Objets ESP Drawing
 local function destroyDrawingObj(obj)
 	if not obj then return end
 	pcall(function()
@@ -594,65 +598,12 @@ local function destroyDrawingObj(obj)
 	end)
 end
 
-local function IsTeammate(player)
-	if player == LocalPlayer then return true end
-	if LocalPlayer.Team ~= nil and player.Team == LocalPlayer.Team then return true end
-	if LocalPlayer.Team == nil and player.Team == nil then
-		if not LocalPlayer.Neutral and not player.Neutral and LocalPlayer.TeamColor == player.TeamColor then
-			return true
-		end
-	end
-	return false
-end
-
-local function IsVisible(originPos, targetPart, targetCharacter)
-	if not State.Blatant.WallCheck then
-		return true
-	end
-	if not targetPart then
-		return false
-	end
-
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	local ignoreList = {}
-	if LocalPlayer.Character then
-		table.insert(ignoreList, LocalPlayer.Character)
-	end
-	local cam = GetCamera()
-	if cam then
-		table.insert(ignoreList, cam)
-	end
-	params.FilterDescendantsInstances = ignoreList
-
-	local direction = targetPart.Position - originPos
-	local result = workspace:Raycast(originPos, direction, params)
-	if not result then
-		return true
-	end
-	if targetCharacter and result.Instance:IsDescendantOf(targetCharacter) then
-		return true
-	end
-	return false
-end
-
-local function GetAimPoint()
-	local cam = GetCamera()
-	return cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.new(0, 0)
-end
-
-local fovCircle = Drawing.new("Circle")
-fovCircle.Thickness = 1.5
-fovCircle.Filled = false
-fovCircle.NumSides = 64
-fovCircle.Visible = false
-if g then g.lpl_ActiveFOVCircle = fovCircle end
-
 local ESP_Objects = {}
-if g then g.lpl_ActiveESPObjects = ESP_Objects end
+if g then g.lpl_ESPObjects = ESP_Objects end
 
 local function createESP(plr)
 	if plr == LocalPlayer or ESP_Objects[plr] then return end
+
 	local box = Drawing.new("Square")
 	box.Visible = false
 	box.Filled = false
@@ -678,32 +629,31 @@ local function removeESP(plr)
 	end
 end
 
-for _, p in ipairs(Players:GetPlayers()) do createESP(p) end
+for _, p in ipairs(Players:GetPlayers()) do
+	createESP(p)
+end
 table.insert(Connections, Players.PlayerAdded:Connect(createESP))
 table.insert(Connections, Players.PlayerRemoving:Connect(removeESP))
 
 local function UnloadScript()
 	if isUnloaded then return end
 	isUnloaded = true
-	if g then g.lpl_IsUnloaded = true end
-	State.Aimbot.Enabled = false
-	State.Aimbot.ShowFOV = false
-	State.SilentAim.Enabled = false
-	State.Blatant.BlatantFullMode = false
+	if g then g.lpl_ESPIsUnloaded = true end
+	State.ESP.Enabled = false
 
-	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+	for _, c in ipairs(Connections) do
+		pcall(function() c:Disconnect() end)
+	end
 	table.clear(Connections)
 
-	for plr in pairs(ESP_Objects) do removeESP(plr) end
+	for plr in pairs(ESP_Objects) do
+		removeESP(plr)
+	end
 	table.clear(ESP_Objects)
 
-	destroyDrawingObj(fovCircle)
-	fovCircle = nil
-
 	if g then
-		g.lpl_ActiveFOVCircle = nil
-		g.lpl_ActiveESPObjects = nil
-		g.lpl_ActiveConnections = nil
+		g.lpl_ESPObjects = nil
+		g.lpl_ESPConnections = nil
 	end
 
 	pcall(function()
@@ -719,46 +669,32 @@ local function UnloadScript()
 end
 
 if g then
-	g.UniversalCombatCleanup = UnloadScript
-	g.lpl_FearlessCombatCleanup = UnloadScript
+	g.lpl_ESPCleanup = UnloadScript
 end
 
 Tabs.Config:AddButton({
 	Title = "Unload",
-	Description = "Ferme l'UI et coupe FOV / ESP",
+	Description = "Ferme l'UI et supprime l'ESP",
 	Callback = UnloadScript,
 	Func = UnloadScript,
 })
 
+-- Boucle ESP légère
 table.insert(Connections, RunService.RenderStepped:Connect(function()
-	if isUnloaded or not fovCircle then
-		destroyDrawingObj(fovCircle)
-		return
-	end
+	if isUnloaded then return end
 
 	local cam = GetCamera()
-	if not cam then
-		fovCircle.Visible = false
-		return
-	end
-
-	local center = GetAimPoint()
-	local activeFov = State.SilentAim.Enabled and State.SilentAim.FOVRadius
-		or (State.Blatant.BlatantFullMode and State.Blatant.BlatantFOV or State.Aimbot.FOVRadius)
-	fovCircle.Position = center
-	fovCircle.Radius = activeFov
-	fovCircle.Color = State.Aimbot.FOVColor
-	fovCircle.Visible = State.Aimbot.ShowFOV and (State.Aimbot.Enabled or State.SilentAim.Enabled or State.Blatant.BlatantFullMode)
+	if not cam then return end
 
 	local myChar = LocalPlayer.Character
 	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-	local closestPart = nil
-	local shortest = activeFov
-	local partName = State.SilentAim.Enabled and State.SilentAim.TargetPart or "Head"
+	local originPos = cam.CFrame.Position
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if plr == LocalPlayer then continue end
 		local e = ESP_Objects[plr]
+		if not e then continue end
+
 		local char = plr.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 		local head = char and char:FindFirstChild("Head")
@@ -766,66 +702,48 @@ table.insert(Connections, RunService.RenderStepped:Connect(function()
 		local alive = root and head and hum and hum.Health > 0
 		local mate = IsTeammate(plr)
 
-		if e then
-			if State.ESP.Enabled and alive and not (State.ESP.TeamCheck and mate) then
-				if State.ESP.ShowBoxes then
-					local topP, topOk = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.8, 0))
-					local botP, botOk = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.0, 0))
-					if topOk and botOk then
-						local h = math.max(12, math.abs(botP.Y - topP.Y))
-						local w = math.max(8, h * 0.55)
-						e.Box.Size = Vector2.new(w, h)
-						e.Box.Position = Vector2.new(((topP.X + botP.X) * 0.5) - (w * 0.5), math.min(topP.Y, botP.Y))
-						e.Box.Color = State.ESP.ESPColor
-						e.Box.Visible = true
-					else
-						e.Box.Visible = false
-					end
+		if State.ESP.Enabled and alive and not (State.ESP.TeamCheck and mate) then
+			local visible = IsTargetVisible(originPos, head, char)
+			local activeColor = visible and State.ESP.VisibleColor or State.ESP.HiddenColor
+
+			if State.ESP.ShowBoxes then
+				local topP, topOk = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.8, 0))
+				local botP, botOk = cam:WorldToViewportPoint(root.Position - Vector3.new(0, 3.0, 0))
+				if topOk and botOk then
+					local h = math.max(12, math.abs(botP.Y - topP.Y))
+					local w = math.max(8, h * 0.55)
+					e.Box.Size = Vector2.new(w, h)
+					e.Box.Position = Vector2.new(((topP.X + botP.X) * 0.5) - (w * 0.5), math.min(topP.Y, botP.Y))
+					e.Box.Color = activeColor
+					e.Box.Visible = true
 				else
 					e.Box.Visible = false
 				end
-
-				local hTop, hOk = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.7, 0))
-				if (State.ESP.ShowNames or State.ESP.ShowDistance) and hOk then
-					local line = ""
-					if State.ESP.ShowNames then line = plr.DisplayName .. " (@" .. plr.Name .. ")" end
-					if State.ESP.ShowDistance and myRoot then
-						line = line .. (line ~= "" and "\n" or "") .. "[" .. math.floor((myRoot.Position - root.Position).Magnitude) .. " studs]"
-					end
-					e.Text.Text = line
-					e.Text.Position = Vector2.new(hTop.X, hTop.Y - 24)
-					e.Text.Visible = true
-				else
-					e.Text.Visible = false
-				end
 			else
 				e.Box.Visible = false
+			end
+
+			local hTop, hOk = cam:WorldToViewportPoint(head.Position + Vector3.new(0, 0.7, 0))
+			if (State.ESP.ShowNames or State.ESP.ShowDistance) and hOk then
+				local line = ""
+				if State.ESP.ShowNames then
+					line = plr.DisplayName .. " (@" .. plr.Name .. ")"
+				end
+				if State.ESP.ShowDistance and myRoot then
+					local dist = math.floor((myRoot.Position - root.Position).Magnitude)
+					line = line .. (line ~= "" and "\n" or "") .. "[" .. dist .. " studs]"
+				end
+				e.Text.Text = line
+				e.Text.Color = activeColor
+				e.Text.Position = Vector2.new(hTop.X, hTop.Y - 24)
+				e.Text.Visible = true
+			else
 				e.Text.Visible = false
 			end
+		else
+			e.Box.Visible = false
+			e.Text.Visible = false
 		end
-
-		local teamOk = not ((State.SilentAim.Enabled and State.SilentAim.TeamCheck and mate) or (State.Aimbot.TeamCheck and mate))
-		local canAim = State.Blatant.BlatantFullMode or State.Aimbot.Enabled
-		if canAim and alive and teamOk then
-			local aimPart = char:FindFirstChild(partName) or head
-			if aimPart and IsVisible(cam.CFrame.Position, aimPart, char) then
-				local sp, onScreen = cam:WorldToViewportPoint(aimPart.Position)
-				if onScreen then
-					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-					if d < shortest then
-						shortest = d
-						closestPart = aimPart
-					end
-				end
-			end
-		end
-	end
-
-	local cursorFree = (UserInputService.MouseBehavior == Enum.MouseBehavior.Default)
-	if closestPart and not cursorFree and (State.Blatant.BlatantFullMode or (State.Aimbot.Enabled and UserInputService:IsKeyDown(State.Aimbot.HoldKey))) then
-		local targetCF = CFrame.lookAt(cam.CFrame.Position, closestPart.Position)
-		local alpha = State.Blatant.BlatantFullMode and 1 or State.Aimbot.Smoothness
-		cam.CFrame = cam.CFrame:Lerp(targetCF, alpha)
 	end
 end))
 
