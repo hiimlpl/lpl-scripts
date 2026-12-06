@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Complet : Wall Check + Config + Unload)
+-- COMBAT ESP : lpl | Fearless Contract (Auto-Click Visible + Wall Check + Config)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -620,6 +620,27 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 		return oldNamecall(self, ...)
 	end)
 end
+
+local lastAutoClick = 0
+table.insert(Connections, RunService.Heartbeat:Connect(function()
+	if isUnloaded or not State.Blatant.BlatantFullMode then return end
+	if (os.clock() - lastAutoClick) < 0.12 then return end
+
+	local cam = GetCamera()
+	if not cam then return end
+
+	local targetPart = getClosestTargetInFOV(State.Blatant.BlatantFOV, State.Blatant.SilentAimHeadOnly)
+	if not targetPart then return end
+
+	if not IsVisible(cam.CFrame.Position, targetPart, targetPart.Parent) then return end
+
+	lastAutoClick = os.clock()
+	pcall(function()
+		if type(mouse1click) == "function" then
+			mouse1click()
+		end
+	end)
+end))
 
 if g and g.lpl_ActiveFOVCircle then
 	destroyDrawingObj(g.lpl_ActiveFOVCircle)
