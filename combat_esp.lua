@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract
+-- COMBAT ESP : lpl | Fearless Contract (Sans Auto Wall)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -129,7 +129,6 @@ local State = {
 	},
 	Blatant = {
 		BlatantFullMode = false,
-		AutoWall = false,
 		BlatantFOV = 118,
 		SilentAimHeadOnly = true,
 	},
@@ -155,48 +154,6 @@ local function notify(msg)
 			Duration = 2.5,
 		})
 	end)
-end
-
--- Auto Wall
-local AutoWallPart = nil
-
-local function destroyAutoWallPart()
-	if AutoWallPart then
-		pcall(function() AutoWallPart:Destroy() end)
-		AutoWallPart = nil
-	end
-end
-
-local function ensureAutoWallPart()
-	if AutoWallPart and AutoWallPart.Parent then
-		return AutoWallPart
-	end
-	local part = Instance.new("Part")
-	part.Name = "lpl_AutoWallPart"
-	part.Size = Vector3.new(12, 8, 1.5)
-	part.Anchored = true
-	part.CanCollide = true
-	part.Material = Enum.Material.SmoothPlastic
-	part.Transparency = 0.55
-	part.Color = Color3.fromRGB(0, 145, 255)
-	part.Parent = workspace
-	AutoWallPart = part
-	return part
-end
-
-local function updateAutoWall()
-	if not State.Blatant.AutoWall then
-		destroyAutoWallPart()
-		return
-	end
-	local char = LocalPlayer.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not root or not hum or hum.Health <= 0 then
-		return
-	end
-	local wall = ensureAutoWallPart()
-	wall.CFrame = root.CFrame * CFrame.new(0, 1.5, -5)
 end
 
 -- UI Aimbot
@@ -233,18 +190,6 @@ Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
 	Callback = function(v) State.Blatant.BlatantFullMode = v end,
-})
-Tabs.Blatant:AddToggle("AutoWall", {
-	Title = "Auto Wall",
-	Default = State.Blatant.AutoWall,
-	Callback = function(v)
-		State.Blatant.AutoWall = v
-		if not v then
-			destroyAutoWallPart()
-		else
-			updateAutoWall()
-		end
-	end,
 })
 Tabs.Blatant:AddSlider("BlatantFOV", {
 	Title = "Blatant FOV",
@@ -305,7 +250,6 @@ local function syncUIWithState()
 		if Options.AimbotTeamCheck then Options.AimbotTeamCheck:SetValue(State.Aimbot.TeamCheck) end
 
 		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
-		if Options.AutoWall then Options.AutoWall:SetValue(State.Blatant.AutoWall) end
 		if Options.BlatantFOV then Options.BlatantFOV:SetValue(State.Blatant.BlatantFOV) end
 
 		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
@@ -317,12 +261,6 @@ local function syncUIWithState()
 		if Options.SkinsEnabled then Options.SkinsEnabled:SetValue(State.Skins.Enabled) end
 		if Options.SkinSelector then Options.SkinSelector:SetValue(State.Skins.SelectedSkin) end
 	end)
-
-	if State.Blatant.AutoWall then
-		updateAutoWall()
-	else
-		destroyAutoWallPart()
-	end
 end
 
 -- Gestion des fichiers de config en local
@@ -643,13 +581,6 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 	end)
 end
 
-table.insert(Connections, RunService.Heartbeat:Connect(function()
-	if isUnloaded then return end
-	if State.Blatant.AutoWall then
-		updateAutoWall()
-	end
-end))
-
 if g and g.lpl_ActiveFOVCircle then
 	destroyDrawingObj(g.lpl_ActiveFOVCircle)
 	g.lpl_ActiveFOVCircle = nil
@@ -702,8 +633,6 @@ local function UnloadScript()
 	State.Aimbot.Enabled = false
 	State.Aimbot.ShowFOV = false
 	State.Blatant.BlatantFullMode = false
-	State.Blatant.AutoWall = false
-	destroyAutoWallPart()
 
 	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
