@@ -1,11 +1,12 @@
 -- ============================================================================
--- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Sans Blocage)
+-- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Silent Aim)
 -- ============================================================================
 local HubContext = ...
 local g = (type(getgenv) == "function") and getgenv() or nil
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
 local CoreGui = game:GetService("CoreGui")
@@ -22,6 +23,7 @@ local isUnloaded = false
 local Connections = {}
 local ESP_Objects = {}
 local fovCircle = nil
+local silentHookInstalled = false
 
 local function destroyDrawingObj(obj)
 	if not obj then return end
@@ -297,13 +299,185 @@ local function GetScreenCenter()
 	return Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
 end
 
--- UI Silent Aim (option activable / désactivable sans hook ni blocage d'arme)
+local function GetClosestSilentTarget(originPos)
+	local cam = GetCamera()
+	if not cam then
+		return nil
+	end
+
+	local center = GetScreenCenter()
+	local maxFov = tonumber(State.SilentAim.FOVRadius) or 130
+	local partName = tostring(State.SilentAim.TargetPart or "Head")
+	local useTeamCheck = (State.SilentAim.TeamCheck == true)
+	local useWallCheck = (State.SilentAim.WallCheck == true)
+
+	local bestPart = nil
+	local bestDist = maxFov
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr == LocalPlayer then continue end
+		if useTeamCheck and IsTeammate(plr) then continue end
+
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or (hum and hum.Health <= 0) then continue end
+
+		local targetPart = char:FindFirstChild(partName)
+			or char:FindFirstChild("Head")
+			or char:FindFirstChild("HumanoidRootPart")
+		if not targetPart then continue end
+
+		if not IsTargetVisible(originPos or cam.CFrame.Position, targetPart, char, useWallCheck) then
+			continue
+		end
+
+		local screenPos, onScreen = cam:WorldToViewportPoint(targetPart.Position)
+		if onScreen then
+			local dist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+			if dist < bestDist then
+				bestDist = dist
+				bestPart = targetPart
+			end
+		end
+	end
+
+	return bestPart
+end
+
+local function isFireRemote(remote)
+	if not remote then return false end
+	if not (remote:IsA("RemoteEvent") or remote:IsA("UnreliableRemoteEvent")) then
+		return false
+	end
+	local nameLower = string.lower(remote.Name)
+	local blocked = {
+		"equip", "unequip", "knife", "melee", "slot", "hotbar", "tool",
+		"buy", "purchase", "shop", "reload", "ammo", "chat", "emote",
+		"ui", "gui", "menu", "ping", "heartbeat"
+	}
+	for _, kw in ipairs(blocked) do
+		if string.find(nameLower, kw, 1, true) then
+			return false
+		end
+	end
+	return string.find(nameLower, "fire", 1, true) ~= nil
+		or string.find(nameLower, "shoot", 1, true) ~= nil
+		or string.find(nameLower, "shot", 1, true) ~= nil
+		or string.find(nameLower, "bullet", 1, true) ~= nil
+		or string.find(nameLower, "cast", 1, true) ~= nil
+		or string.find(nameLower, "ray", 1, true) ~= nil
+end
+
+local function rewriteFireArgs(args, origin, targetPos)
+	local delta = targetPos - origin
+	if delta.Magnitude <= 1e-4 then
+		return nil
+	end
+	local aimDir = delta.Unit
+
+	local changed = false
+	local outArgs = table.create(#args)
+
+	for i, arg in ipairs(args) do
+		if type(arg) == "table" then
+			local cloned = table.clone(arg)
+			local subChanged = false
+			for k, v in pairs(cloned) do
+				local kl = string.lower(tostring(k))
+				if typeof(v) == "Vector3" then
+					if kl:find("dir", 1, true) or kl:find("look", 1, true) or kl:find("vec", 1, true) then
+						cloned[k] = aimDir
+						subChanged = true
+					elseif kl:find("pos", 1, true) or kl:find("target", 1, true) or kl:find("hit", 1, true) or kl:find("end", 1, true) then
+						cloned[k] = targetPos
+						subChanged = true
+					end
+				elseif typeof(v) == "CFrame" then
+					if kl:find("cf", 1, true) or kl:find("aim", 1, true) or kl:find("target", 1, true) then
+						cloned[k] = CFrame.lookAt(v.Position, targetPos)
+						subChanged = true
+					end
+				end
+			end
+			if subChanged then
+				outArgs[i] = cloned
+				changed = true
+			else
+				outArgs[i] = arg
+			end
+		elseif typeof(arg) == "Vector3" then
+			outArgs[i] = (arg.Magnitude <= 2.5) and aimDir or targetPos
+			changed = true
+		elseif typeof(arg) == "CFrame" then
+			outArgs[i] = CFrame.lookAt(arg.Position, targetPos)
+			changed = true
+		else
+			outArgs[i] = arg
+		end
+	end
+
+	return changed and outArgs or nil
+end
+
+local function ensureSilentAimHook()
+	if silentHookInstalled or (g and g.lpl_SilentAimHookInstalled) then
+		return
+	end
+	if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+		return
+	end
+
+	silentHookInstalled = true
+	if g then g.lpl_SilentAimHookInstalled = true end
+
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+		local method = getnamecallmethod()
+		if (method == "FireServer" or method == "fireServer")
+			and g
+			and not g.lpl_IsUnloaded
+			and g.lpl_SilentState
+			and g.lpl_SilentState.Enabled == true
+			and type(g.lpl_GetSilentTarget) == "function"
+			and isFireRemote(self)
+		then
+			local sCfg = g.lpl_SilentState
+			local chance = math.clamp(tonumber(sCfg.HitChance) or 100, 0, 100)
+			if math.random(1, 100) <= chance then
+				local cam = workspace.CurrentCamera
+				local origin = cam and cam.CFrame.Position or Vector3.zero
+				local rawArgs = { ... }
+
+				for _, item in ipairs(rawArgs) do
+					if type(item) == "table" and typeof(item.origin) == "Vector3" then
+						origin = item.origin
+						break
+					end
+				end
+
+				local targetPart = g.lpl_GetSilentTarget(origin)
+				if targetPart then
+					local patched = rewriteFireArgs(rawArgs, origin, targetPart.Position)
+					if patched then
+						return oldNamecall(self, unpack(patched))
+					end
+				end
+			end
+		end
+
+		return oldNamecall(self, ...)
+	end)
+end
+
+-- UI Silent Aim (aucun hold requis, tu as juste à shoot)
 local SilentBox = Tabs.SilentAim:AddLeftGroupbox("Silent Aim")
 local SilentEnabledToggle = SilentBox:AddToggle("SilentAimEnabled", {
 	Text = "Enable Silent Aim",
 	Default = State.SilentAim.Enabled,
 	Callback = function(v)
 		State.SilentAim.Enabled = v
+		if g then g.lpl_SilentState = State.SilentAim end
+		if v then ensureSilentAimHook() end
 	end,
 })
 local SilentFOVToggle = SilentBox:AddToggle("SilentAimShowFOV", {
@@ -602,6 +776,7 @@ ConfigDropdown = ConfigBox:AddDropdown("ConfigListDropdown", {
 			SelectedConfigName = clean
 			if loadConfig(clean) then
 				syncUIWithState()
+				if State.SilentAim.Enabled then ensureSilentAimHook() end
 				notify("Loaded : " .. clean)
 			end
 		end
@@ -736,8 +911,8 @@ local function UnloadAllVersions()
 	if g then
 		g.lpl_IsUnloaded = true
 		g.lpl_ESPIsUnloaded = true
-		g.lpl_ActiveSilentState = nil
-		g.lpl_GetSilentTargetFn = nil
+		g.lpl_SilentState = nil
+		g.lpl_GetSilentTarget = nil
 		g.lpl_ActiveESPObjects = nil
 		g.lpl_ESPObjects = nil
 		g.lpl_ActiveConnections = nil
@@ -766,6 +941,8 @@ if g then
 	cleanupLegacyGlobals()
 	g.lpl_IsUnloaded = false
 	g.lpl_ESPIsUnloaded = false
+	g.lpl_SilentState = State.SilentAim
+	g.lpl_GetSilentTarget = GetClosestSilentTarget
 	g.lpl_ActiveConnections = Connections
 	g.lpl_ESPConnections = Connections
 	g.lpl_ActiveESPObjects = ESP_Objects
@@ -870,6 +1047,7 @@ task.defer(function()
 	if autoName and loadConfig(autoName) then
 		SelectedConfigName = autoName
 		syncUIWithState()
+		if State.SilentAim.Enabled then ensureSilentAimHook() end
 	end
 	refreshDropdown(SelectedConfigName)
 end)
