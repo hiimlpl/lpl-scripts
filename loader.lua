@@ -3,6 +3,7 @@
 -- ============================================================================
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
 
 local g = (type(getgenv) == "function") and getgenv() or nil
 local COMBAT_ESP_URL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/combat_esp.lua"
@@ -13,13 +14,58 @@ local ConfigDirs = {
     Autoload = "lpl_combat_configs/combat_autoload.json",
 }
 
-local function cleanupOldUI()
+local function removeDrawingSafe(obj)
+    if not obj then return end
+    pcall(function()
+        if typeof(obj) == "table" or type(obj) == "userdata" then
+            pcall(function() obj.Visible = false end)
+            if type(obj.Remove) == "function" then
+                obj:Remove()
+            elseif type(obj.Destroy) == "function" then
+                obj:Destroy()
+            end
+        end
+    end)
+end
+
+local function cleanupOldSession()
     if g then
         for _, key in ipairs({ "UniversalCombatCleanup", "lpl_FearlessCombatCleanup" }) do
             if type(g[key]) == "function" then
                 pcall(g[key])
                 g[key] = nil
             end
+        end
+
+        pcall(function()
+            RunService:UnbindFromRenderStep("lpl_FluentCombatESP")
+        end)
+
+        if g.lpl_ActiveFOVCircle then
+            removeDrawingSafe(g.lpl_ActiveFOVCircle)
+            g.lpl_ActiveFOVCircle = nil
+        end
+
+        if type(g.lpl_ActiveESPObjects) == "table" then
+            for plr, esp in pairs(g.lpl_ActiveESPObjects) do
+                if type(esp) == "table" then
+                    removeDrawingSafe(esp.Box)
+                    removeDrawingSafe(esp.Text)
+                end
+                g.lpl_ActiveESPObjects[plr] = nil
+            end
+            g.lpl_ActiveESPObjects = nil
+        end
+
+        if type(g.lpl_ActiveConnections) == "table" then
+            for _, conn in ipairs(g.lpl_ActiveConnections) do
+                pcall(function()
+                    if conn and conn.Disconnect then
+                        conn:Disconnect()
+                    end
+                end)
+            end
+            g.lpl_ActiveConnections = nil
         end
     end
 
@@ -109,7 +155,7 @@ local function loadAutoloadConfigName()
     return nil
 end
 
-cleanupOldUI()
+cleanupOldSession()
 
 local autoloadName = loadAutoloadConfigName()
 if g then
