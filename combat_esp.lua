@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Fix Spoof + Bhop + Blatant Shoot)
+-- COMBAT ESP : lpl | Fearless Contract (Base Blatant + Wall Check + Bhop)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
@@ -101,7 +101,7 @@ local Window = Fluent:CreateWindow({
 	Title = "lpl | Fearless Contract",
 	SubTitle = "Fluent UI",
 	TabWidth = 155,
-	Size = UDim2.fromOffset(560, 440),
+	Size = UDim2.fromOffset(560, 420),
 	Acrylic = false,
 	Theme = "Dark",
 	MinimizeKey = Enum.KeyCode.RightShift,
@@ -131,9 +131,6 @@ local State = {
 		BlatantFullMode = false,
 		WallCheck = true,
 		Bhop = false,
-		Spoofer = false,
-		SpoofName = "GhostUser",
-		SpoofUserId = 1,
 		BlatantFOV = 118,
 		SilentAimHeadOnly = true,
 	},
@@ -190,7 +187,7 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
 })
 
--- UI Blatant
+-- UI Blatant (Wall Check + Bhop sous Blatant)
 Tabs.Blatant:AddToggle("BlatantFullMode", {
 	Title = "Blatant Mode (Snap + Silent)",
 	Default = State.Blatant.BlatantFullMode,
@@ -205,29 +202,6 @@ Tabs.Blatant:AddToggle("BlatantBhop", {
 	Title = "Bhop",
 	Default = State.Blatant.Bhop,
 	Callback = function(v) State.Blatant.Bhop = v end,
-})
-Tabs.Blatant:AddToggle("BlatantSpoofer", {
-	Title = "Spoofer",
-	Default = State.Blatant.Spoofer,
-	Callback = function(v) State.Blatant.Spoofer = v end,
-})
-Tabs.Blatant:AddInput("SpoofNameInput", {
-	Title = "Spoof Name",
-	Default = State.Blatant.SpoofName,
-	Placeholder = "GhostUser",
-	Callback = function(txt)
-		local clean = tostring(txt or ""):gsub("^%s+", ""):gsub("%s+$", "")
-		State.Blatant.SpoofName = clean ~= "" and clean or "GhostUser"
-	end,
-})
-Tabs.Blatant:AddInput("SpoofUserIdInput", {
-	Title = "Spoof UserId",
-	Default = tostring(State.Blatant.SpoofUserId),
-	Placeholder = "1",
-	Callback = function(txt)
-		local num = tonumber(txt)
-		State.Blatant.SpoofUserId = (num and num > 0) and math.floor(num) or 1
-	end,
 })
 Tabs.Blatant:AddSlider("BlatantFOV", {
 	Title = "Blatant FOV",
@@ -290,9 +264,6 @@ local function syncUIWithState()
 		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
 		if Options.BlatantWallCheck then Options.BlatantWallCheck:SetValue(State.Blatant.WallCheck) end
 		if Options.BlatantBhop then Options.BlatantBhop:SetValue(State.Blatant.Bhop) end
-		if Options.BlatantSpoofer then Options.BlatantSpoofer:SetValue(State.Blatant.Spoofer) end
-		if Options.SpoofNameInput then Options.SpoofNameInput:SetValue(State.Blatant.SpoofName) end
-		if Options.SpoofUserIdInput then Options.SpoofUserIdInput:SetValue(tostring(State.Blatant.SpoofUserId)) end
 		if Options.BlatantFOV then Options.BlatantFOV:SetValue(State.Blatant.BlatantFOV) end
 
 		if Options.ESPEnabled then Options.ESPEnabled:SetValue(State.ESP.Enabled) end
@@ -539,7 +510,7 @@ Tabs.Config:AddButton({
 	end,
 })
 
--- Combat / Wall Check / Bhop / Spoofer / ESP / FOV
+-- Combat / Wall Check / Bhop / ESP / FOV
 local isUnloaded = false
 local Connections = {}
 if g then g.lpl_ActiveConnections = Connections end
@@ -630,50 +601,6 @@ local function getClosestTargetInFOV(maxDist, headOnly)
 	return best
 end
 
--- Spoofer : hook __index sur LocalPlayer + repli métatable si nécessaire
-local function installSpoofer()
-	if g and g.lpl_FluentSpoofHooked then return end
-	if g then g.lpl_FluentSpoofHooked = true end
-
-	local function spoofLookup(self, key)
-		if not isUnloaded and State.Blatant.Spoofer and self == LocalPlayer then
-			if key == "Name" or key == "DisplayName" then
-				return State.Blatant.SpoofName
-			elseif key == "UserId" then
-				return State.Blatant.SpoofUserId
-			end
-		end
-		return nil
-	end
-
-	if type(hookmetamethod) == "function" then
-		local oldIndex
-		oldIndex = hookmetamethod(game, "__index", function(self, key)
-			local spoofed = spoofLookup(self, key)
-			if spoofed ~= nil then
-				return spoofed
-			end
-			return oldIndex(self, key)
-		end)
-	elseif type(getrawmetatable) == "function" and type(setreadonly) == "function" then
-		local mt = getrawmetatable(LocalPlayer)
-		if mt and type(mt.__index) == "function" then
-			local oldIndex = mt.__index
-			setreadonly(mt, false)
-			mt.__index = function(self, key)
-				local spoofed = spoofLookup(self, key)
-				if spoofed ~= nil then
-					return spoofed
-				end
-				return oldIndex(self, key)
-			end
-			setreadonly(mt, true)
-		end
-	end
-end
-installSpoofer()
-
--- Hook FireServer non bloquant (sans auto-clic pour éviter le bug du shoot)
 local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
 local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
 if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
@@ -701,21 +628,25 @@ if fireRemote and type(hookmetamethod) == "function" and type(getnamecallmethod)
 	end)
 end
 
--- Bhop fluide sur Heartbeat lorsque Space est maintenu au sol
-table.insert(Connections, RunService.Heartbeat:Connect(function()
+-- Bhop : saute dès que possible dès que le joueur n'est pas dans l'air
+local function canBhopJump(hum)
+	if not hum or hum.Health <= 0 then return false end
+	if hum.FloorMaterial == Enum.Material.Air then return false end
+	local st = hum:GetState()
+	if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Jumping then
+		return false
+	end
+	return true
+end
+
+table.insert(Connections, RunService.Stepped:Connect(function()
 	if isUnloaded or not State.Blatant.Bhop then return end
 	if not UserInputService:IsKeyDown(Enum.KeyCode.Space) then return end
 
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return end
-
-	local grounded = (hum.FloorMaterial ~= Enum.Material.Air) or (hum:GetState() == Enum.HumanoidStateType.Running)
-	if grounded then
+	if canBhopJump(hum) then
 		hum.Jump = true
-		pcall(function()
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
-		end)
 	end
 end))
 
@@ -772,7 +703,6 @@ local function UnloadScript()
 	State.Aimbot.ShowFOV = false
 	State.Blatant.BlatantFullMode = false
 	State.Blatant.Bhop = false
-	State.Blatant.Spoofer = false
 
 	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
 	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
