@@ -1,20 +1,19 @@
 -- ============================================================================
--- LOADER PROPRE : lpl | 
+-- LOADER : lpl | Fearless Contract
 -- ============================================================================
-local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
 
-local BASE_RAW_URL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/combat_esp.lua"
+local g = (type(getgenv) == "function") and getgenv() or nil
+local COMBAT_ESP_URL = "https://raw.githubusercontent.com/hiimlpl/lpl-scripts/refs/heads/main/combat_esp.lua"
 
 local ConfigDirs = {
-    Root = "lpl_boost_configs",
-    Configs = "lpl_boost_configs/combat_configs",
-    GlobalAutoload = "lpl_boost_configs/combat_autoload_global.json",
-    PlaceAutoload = "lpl_boost_configs/combat_autoload_place.json",
+    Root = "lpl_combat_configs",
+    Configs = "lpl_combat_configs/combat_configs",
+    Autoload = "lpl_combat_configs/combat_autoload.json",
 }
 
-local function cleanupPreviousInstances()
+local function cleanupOldUI()
     if g then
         for _, key in ipairs({ "UniversalCombatCleanup", "lpl_FearlessCombatCleanup" }) do
             if type(g[key]) == "function" then
@@ -24,52 +23,59 @@ local function cleanupPreviousInstances()
         end
     end
 
-    local roots = { game:GetService("CoreGui") }
+    local roots = {}
+    pcall(function()
+        table.insert(roots, game:GetService("CoreGui"))
+    end)
+
     local lp = Players.LocalPlayer
     local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
     if pg then
         table.insert(roots, pg)
     end
+
     if type(gethui) == "function" then
         pcall(function()
-            local hg = gethui()
-            if hg then
-                table.insert(roots, hg)
+            local hui = gethui()
+            if hui then
+                table.insert(roots, hui)
             end
         end)
     end
 
     for _, root in ipairs(roots) do
-        for _, child in ipairs(root:GetChildren()) do
-            if child:IsA("ScreenGui") or child:IsA("Folder") or child:IsA("Frame") then
-                local low = string.lower(child.Name)
-                local match = string.find(low, "fluent", 1, true)
-                    or string.find(low, "linoria", 1, true)
-                    or string.find(low, "fearless", 1, true)
-                    or string.find(low, "lpl", 1, true)
+        pcall(function()
+            for _, child in ipairs(root:GetChildren()) do
+                if child:IsA("ScreenGui") or child:IsA("Folder") or child:IsA("Frame") then
+                    local nameLow = string.lower(child.Name)
+                    local isTarget = string.find(nameLow, "fluent", 1, true)
+                        or string.find(nameLow, "linoria", 1, true)
+                        or string.find(nameLow, "fearless", 1, true)
+                        or string.find(nameLow, "lpl", 1, true)
 
-                if not match then
-                    for _, desc in ipairs(child:GetDescendants()) do
-                        if (desc:IsA("TextLabel") or desc:IsA("TextButton"))
-                            and string.find(desc.Text, "lpl | Fearless Contract", 1, true) then
-                            match = true
-                            break
+                    if not isTarget then
+                        for _, desc in ipairs(child:GetDescendants()) do
+                            if (desc:IsA("TextLabel") or desc:IsA("TextButton"))
+                                and string.find(tostring(desc.Text), "lpl | Fearless Contract", 1, true) then
+                                isTarget = true
+                                break
+                            end
                         end
                     end
-                end
 
-                if match then
-                    pcall(function()
-                        child:Destroy()
-                    end)
+                    if isTarget then
+                        pcall(function()
+                            child:Destroy()
+                        end)
+                    end
                 end
             end
-        end
+        end)
     end
 end
 
-local function initWorkspaceAutoload()
-    if typeof(makefolder) == "function" and typeof(isfolder) == "function" then
+local function loadAutoloadConfigName()
+    if type(makefolder) == "function" and type(isfolder) == "function" then
         for _, dir in ipairs({ ConfigDirs.Root, ConfigDirs.Configs }) do
             pcall(function()
                 if not isfolder(dir) then
@@ -79,18 +85,23 @@ local function initWorkspaceAutoload()
         end
     end
 
-    if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
         return nil
     end
 
-    for _, path in ipairs({ ConfigDirs.PlaceAutoload, ConfigDirs.GlobalAutoload }) do
-        if isfile(path) then
-            local ok, raw = pcall(readfile, path)
-            if ok and type(raw) == "string" then
-                local okDec, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-                if okDec and type(dec) == "table" and type(dec.name) == "string" and dec.name ~= "" then
-                    return dec.name
-                end
+    local exists = false
+    pcall(function()
+        exists = isfile(ConfigDirs.Autoload)
+    end)
+
+    if exists then
+        local okRead, raw = pcall(readfile, ConfigDirs.Autoload)
+        if okRead and type(raw) == "string" and raw ~= "" then
+            local okDecode, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if okDecode and type(decoded) == "table" and type(decoded.name) == "string" and decoded.name ~= "" then
+                return decoded.name
             end
         end
     end
@@ -98,31 +109,33 @@ local function initWorkspaceAutoload()
     return nil
 end
 
-cleanupPreviousInstances()
+cleanupOldUI()
 
-local activeAutoloadConfig = initWorkspaceAutoload()
+local autoloadName = loadAutoloadConfigName()
 if g then
     g.lpl_FearlessCombatRunning = true
-    g.lpl_ActiveAutoloadConfig = activeAutoloadConfig
+    g.lpl_ActiveAutoloadConfig = autoloadName
 end
 
-local sep = string.find(BASE_RAW_URL, "?", 1, true) and "&" or "?"
-local okHttp, source = pcall(function()
-    return game:HttpGet(BASE_RAW_URL .. sep .. "t=" .. tostring(os.time()))
+local sep = string.find(COMBAT_ESP_URL, "?", 1, true) and "&" or "?"
+local requestUrl = COMBAT_ESP_URL .. sep .. "t=" .. tostring(os.time())
+
+local okGet, source = pcall(function()
+    return game:HttpGet(requestUrl)
 end)
 
-if not okHttp or type(source) ~= "string" or #source == 0 then
-    warn("[lpl | Fearless Contract] Échec HttpGet sur combat_esp.lua : " .. tostring(source))
+if not okGet or type(source) ~= "string" or #source == 0 then
+    warn("[lpl | Fearless Contract] Échec téléchargement combat_esp.lua : " .. tostring(source))
     return
 end
 
-local fn, loadErr = loadstring(source)
-if type(fn) ~= "function" then
-    warn("[lpl | Fearless Contract] Erreur syntaxe combat_esp.lua : " .. tostring(loadErr))
+local compiledFn, syntaxErr = loadstring(source)
+if type(compiledFn) ~= "function" then
+    warn("[lpl | Fearless Contract] Erreur compilation combat_esp.lua : " .. tostring(syntaxErr))
     return
 end
 
-local okRun, runErr = pcall(fn)
-if not okRun then
-    warn("[lpl | Fearless Contract] Erreur exécution combat_esp.lua : " .. tostring(runErr))
+local okExec, execErr = pcall(compiledFn)
+if not okExec then
+    warn("[lpl | Fearless Contract] Erreur exécution combat_esp.lua : " .. tostring(execErr))
 end
