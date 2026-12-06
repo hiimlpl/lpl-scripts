@@ -1,10 +1,11 @@
 -- ============================================================================
--- COMBAT ESP : lpl | Fearless Contract (Refait Propre + Wall Check + Config)
+-- COMBAT ESP : lpl | Fearless Contract (Silent Aim Tab + Blatant + Config)
 -- ============================================================================
 local g = (type(getgenv) == "function") and getgenv() or nil
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
@@ -41,6 +42,7 @@ if g then
 	end
 end
 
+local InstanceId = tostring(os.clock()) .. "_" .. tostring(math.random(100000, 999999))
 local isUnloaded = false
 if g then g.lpl_IsUnloaded = false end
 local Connections = {}
@@ -135,7 +137,7 @@ local Window = Fluent:CreateWindow({
 	Title = "lpl | Fearless Contract",
 	SubTitle = "Fluent UI",
 	TabWidth = 155,
-	Size = UDim2.fromOffset(560, 420),
+	Size = UDim2.fromOffset(580, 440),
 	Acrylic = false,
 	Theme = "Dark",
 	MinimizeKey = Enum.KeyCode.RightShift,
@@ -143,6 +145,7 @@ local Window = Fluent:CreateWindow({
 
 local Tabs = {
 	Aimbot = Window:AddTab({ Title = "Aimbot", Icon = "" }),
+	SilentAim = Window:AddTab({ Title = "Silent Aim", Icon = "" }),
 	Blatant = Window:AddTab({ Title = "Blatant", Icon = "" }),
 	ESP = Window:AddTab({ Title = "ESP", Icon = "" }),
 	Skins = Window:AddTab({ Title = "Skins", Icon = "" }),
@@ -160,6 +163,13 @@ local State = {
 		TeamCheck = true,
 		HoldKey = Enum.KeyCode.Underscore,
 		FOVColor = Color3.fromRGB(255, 255, 255),
+	},
+	SilentAim = {
+		Enabled = false,
+		FOVRadius = 130,
+		HitChance = 100,
+		TargetPart = "Head",
+		TeamCheck = true,
 	},
 	Blatant = {
 		BlatantFullMode = false,
@@ -217,6 +227,39 @@ Tabs.Aimbot:AddToggle("AimbotTeamCheck", {
 	Title = "Team Check",
 	Default = State.Aimbot.TeamCheck,
 	Callback = function(v) State.Aimbot.TeamCheck = v end,
+})
+
+-- UI Silent Aim
+Tabs.SilentAim:AddToggle("SilentAimEnabled", {
+	Title = "Enable Silent Aim",
+	Default = State.SilentAim.Enabled,
+	Callback = function(v) State.SilentAim.Enabled = v end,
+})
+Tabs.SilentAim:AddSlider("SilentAimFOV", {
+	Title = "Silent FOV Radius",
+	Default = State.SilentAim.FOVRadius,
+	Min = 20, Max = 600, Rounding = 0,
+	Callback = function(v) State.SilentAim.FOVRadius = v end,
+})
+Tabs.SilentAim:AddSlider("SilentAimHitChance", {
+	Title = "Hit Chance (%)",
+	Default = State.SilentAim.HitChance,
+	Min = 1, Max = 100, Rounding = 0,
+	Callback = function(v) State.SilentAim.HitChance = v end,
+})
+Tabs.SilentAim:AddDropdown("SilentAimTargetPart", {
+	Title = "Target Part",
+	Values = { "Head", "HumanoidRootPart" },
+	Multi = false,
+	Default = State.SilentAim.TargetPart,
+	Callback = function(v)
+		if v then State.SilentAim.TargetPart = tostring(v) end
+	end,
+})
+Tabs.SilentAim:AddToggle("SilentAimTeamCheck", {
+	Title = "Team Check",
+	Default = State.SilentAim.TeamCheck,
+	Callback = function(v) State.SilentAim.TeamCheck = v end,
 })
 
 -- UI Blatant (Wall Check sous Blatant)
@@ -287,6 +330,12 @@ local function syncUIWithState()
 		if Options.AimbotFOV then Options.AimbotFOV:SetValue(State.Aimbot.FOVRadius) end
 		if Options.AimbotSmooth then Options.AimbotSmooth:SetValue(State.Aimbot.Smoothness) end
 		if Options.AimbotTeamCheck then Options.AimbotTeamCheck:SetValue(State.Aimbot.TeamCheck) end
+
+		if Options.SilentAimEnabled then Options.SilentAimEnabled:SetValue(State.SilentAim.Enabled) end
+		if Options.SilentAimFOV then Options.SilentAimFOV:SetValue(State.SilentAim.FOVRadius) end
+		if Options.SilentAimHitChance then Options.SilentAimHitChance:SetValue(State.SilentAim.HitChance) end
+		if Options.SilentAimTargetPart then Options.SilentAimTargetPart:SetValue(State.SilentAim.TargetPart) end
+		if Options.SilentAimTeamCheck then Options.SilentAimTeamCheck:SetValue(State.SilentAim.TeamCheck) end
 
 		if Options.BlatantFullMode then Options.BlatantFullMode:SetValue(State.Blatant.BlatantFullMode) end
 		if Options.BlatantWallCheck then Options.BlatantWallCheck:SetValue(State.Blatant.WallCheck) end
@@ -536,7 +585,7 @@ Tabs.Config:AddButton({
 	end,
 })
 
--- Combat / Wall Check / ESP / FOV
+-- Combat / Silent Aim / Wall Check / ESP / FOV
 if g then g.lpl_ActiveConnections = Connections end
 
 local function destroyDrawingObj(obj)
@@ -598,6 +647,84 @@ local function GetAimPoint()
 	return cam and Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5) or Vector2.new(0, 0)
 end
 
+local function getClosestSilentTarget(maxDist, partName, teamCheck)
+	local cam = GetCamera()
+	if not cam then return nil end
+	local center = GetAimPoint()
+	local best, bestD = nil, maxDist
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr == LocalPlayer or (teamCheck and IsTeammate(plr)) then continue end
+		local char = plr.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum or hum.Health <= 0 then continue end
+		local part = char:FindFirstChild(partName) or char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+		if not part then continue end
+		if not IsVisible(cam.CFrame.Position, part, char) then continue end
+
+		local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+		if onScreen then
+			local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+			if d < bestD then
+				bestD = d
+				best = part
+			end
+		end
+	end
+	return best
+end
+
+if g then
+	g.lpl_CurrentInstanceId = InstanceId
+	g.lpl_CurrentState = State
+	g.lpl_GetSilentTarget = getClosestSilentTarget
+	g.lpl_IsVisible = IsVisible
+end
+
+-- Hook FireServer unique sans jamais bloquer le tir ni la recharge
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and not (g and g.lpl_FluentFireHooked) then
+	if g then g.lpl_FluentFireHooked = true end
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+		local method = getnamecallmethod()
+		if g and not g.lpl_IsUnloaded and g.lpl_CurrentState and (method == "FireServer" or method == "fireServer") then
+			local activeState = g.lpl_CurrentState
+			local silentCfg = activeState.SilentAim
+			local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+			local fireRemote = remotesFolder and remotesFolder:FindFirstChild("Fire")
+			if silentCfg and silentCfg.Enabled and fireRemote and self == fireRemote then
+				local chance = tonumber(silentCfg.HitChance) or 100
+				if math.random(1, 100) <= chance then
+					local getTargetFn = g.lpl_GetSilentTarget
+					local visFn = g.lpl_IsVisible
+					if type(getTargetFn) == "function" and type(visFn) == "function" then
+						local targetPart = getTargetFn(silentCfg.FOVRadius, silentCfg.TargetPart, silentCfg.TeamCheck)
+						if targetPart and visFn(workspace.CurrentCamera and workspace.CurrentCamera.CFrame.Position or Vector3.zero, targetPart, targetPart.Parent) then
+							local args = { ... }
+							local payload = args[1]
+							local cam = workspace.CurrentCamera
+							local origin = (type(payload) == "table" and typeof(payload.origin) == "Vector3") and payload.origin or (cam and cam.CFrame.Position or Vector3.zero)
+							local delta = targetPart.Position - origin
+							if delta.Magnitude > 1e-4 then
+								if type(payload) == "table" and typeof(payload.aimDir) == "Vector3" then
+									local newPayload = table.clone(payload)
+									newPayload.aimDir = delta.Unit
+									args[1] = newPayload
+									return oldNamecall(self, unpack(args))
+								elseif typeof(args[1]) == "Vector3" then
+									args[1] = delta.Unit
+									return oldNamecall(self, unpack(args))
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		return oldNamecall(self, ...)
+	end)
+end
+
 local fovCircle = Drawing.new("Circle")
 fovCircle.Thickness = 1.5
 fovCircle.Filled = false
@@ -642,9 +769,12 @@ table.insert(Connections, Players.PlayerRemoving:Connect(removeESP))
 local function UnloadScript()
 	if isUnloaded then return end
 	isUnloaded = true
-	if g then g.lpl_IsUnloaded = true end
+	if g and g.lpl_CurrentInstanceId == InstanceId then
+		g.lpl_IsUnloaded = true
+	end
 	State.Aimbot.Enabled = false
 	State.Aimbot.ShowFOV = false
+	State.SilentAim.Enabled = false
 	State.Blatant.BlatantFullMode = false
 
 	pcall(function() RunService:UnbindFromRenderStep("lpl_FluentCombatESP") end)
@@ -657,7 +787,11 @@ local function UnloadScript()
 	destroyDrawingObj(fovCircle)
 	fovCircle = nil
 
-	if g then
+	if g and g.lpl_CurrentInstanceId == InstanceId then
+		g.lpl_CurrentInstanceId = nil
+		g.lpl_CurrentState = nil
+		g.lpl_GetSilentTarget = nil
+		g.lpl_IsVisible = nil
 		g.lpl_ActiveFOVCircle = nil
 		g.lpl_ActiveESPObjects = nil
 		g.lpl_ActiveConnections = nil
@@ -705,11 +839,12 @@ RunService:BindToRenderStep("lpl_FluentCombatESP", Enum.RenderPriority.Camera.Va
 	end
 
 	local center = GetAimPoint()
-	local activeFov = State.Blatant.BlatantFullMode and State.Blatant.BlatantFOV or State.Aimbot.FOVRadius
+	local activeFov = State.SilentAim.Enabled and State.SilentAim.FOVRadius
+		or (State.Blatant.BlatantFullMode and State.Blatant.BlatantFOV or State.Aimbot.FOVRadius)
 	fovCircle.Position = center
 	fovCircle.Radius = activeFov
 	fovCircle.Color = State.Aimbot.FOVColor
-	fovCircle.Visible = State.Aimbot.ShowFOV and (State.Aimbot.Enabled or State.Blatant.BlatantFullMode)
+	fovCircle.Visible = State.Aimbot.ShowFOV and (State.Aimbot.Enabled or State.SilentAim.Enabled or State.Blatant.BlatantFullMode)
 
 	local myChar = LocalPlayer.Character
 	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
