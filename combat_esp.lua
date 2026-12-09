@@ -1,5 +1,5 @@
 -- ============================================================================
--- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Silent Aim)
+-- COMBAT / ESP MODULE : combat_esp.lua (Linoria + Loader + Silent Aim + Alert)
 -- ============================================================================
 local HubContext = ...
 local g = (type(getgenv) == "function") and getgenv() or nil
@@ -9,9 +9,12 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TeleportService = game:GetService("TeleportService")
+local SoundService = game:GetService("SoundService")
 local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
+local scriptStartTime = os.clock()
+
 local function GetCamera()
 	return workspace.CurrentCamera
 end
@@ -22,8 +25,45 @@ local isUnloadingAll = false
 local isUnloaded = false
 local Connections = {}
 local ESP_Objects = {}
+local activeAlertSounds = {}
 local fovCircle = nil
 local silentHookInstalled = false
+
+-- Bibliothèque de sons d'alerte
+local SoundLibrary = {
+	["Siren Alert (Fort)"] = "rbxassetid://9118823101",
+	["Alarm Buzzer"] = "rbxassetid://9120386436",
+	["Bell Chime"] = "rbxassetid://4590662766",
+	["Notification Ding"] = "rbxassetid://4590657391",
+	["Radar Ping"] = "rbxassetid://138081500",
+	["Metal Gong"] = "rbxassetid://9114222045",
+	["Warning Beep"] = "rbxassetid://138087017",
+}
+
+local SoundNamesList = {}
+for name in pairs(SoundLibrary) do
+	table.insert(SoundNamesList, name)
+end
+table.sort(SoundNamesList)
+
+local function clearAlertSounds()
+	for _, snd in ipairs(activeAlertSounds) do
+		pcall(function()
+			snd:Stop()
+			snd:Destroy()
+		end)
+	end
+	table.clear(activeAlertSounds)
+
+	pcall(function()
+		for _, inst in ipairs(SoundService:GetChildren()) do
+			if inst:IsA("Sound") and inst.Name == "lpl_JoinAlert" then
+				inst:Stop()
+				inst:Destroy()
+			end
+		end
+	end)
+end
 
 local function destroyDrawingObj(obj)
 	if not obj then return end
@@ -239,14 +279,62 @@ local State = {
 		VisibleColor = Color3.fromRGB(65, 255, 120),
 		HiddenColor = Color3.fromRGB(255, 65, 65),
 	},
+	JoinAlert = {
+		Enabled = true,
+		SelectedSound = "Siren Alert (Fort)",
+		VolumeBoost = 10, -- De 1 à 10 (10 = volume maximal + empilement sonore)
+		NotifyChat = true,
+	},
 }
 
 local function notify(msg)
 	pcall(function()
 		if type(Library.Notify) == "function" then
-			Library:Notify(tostring(msg), 2.5)
+			Library:Notify(tostring(msg), 3)
 		end
 	end)
+end
+
+-- Lecture sonore avec amplification (Volume Roblox max = 10, empilement jusqu'à 3 couches pour un son très fort)
+local function playJoinAlertSound(soundName)
+	if isUnloaded then return end
+	local chosenName = soundName or State.JoinAlert.SelectedSound
+	local soundId = SoundLibrary[chosenName] or SoundLibrary["Siren Alert (Fort)"]
+	local boost = math.clamp(tonumber(State.JoinAlert.VolumeBoost) or 10, 1, 10)
+
+	local layers = 1
+	if boost >= 8 then
+		layers = 3
+	elseif boost >= 5 then
+		layers = 2
+	end
+
+	for _ = 1, layers do
+		pcall(function()
+			local snd = Instance.new("Sound")
+			snd.Name = "lpl_JoinAlert"
+			snd.SoundId = soundId
+			snd.Volume = boost
+			snd.PlayOnRemove = false
+			snd.Parent = SoundService
+			table.insert(activeAlertSounds, snd)
+
+			snd.Ended:Connect(function()
+				local idx = table.find(activeAlertSounds, snd)
+				if idx then table.remove(activeAlertSounds, idx) end
+				pcall(function() snd:Destroy() end)
+			end)
+
+			snd:Play()
+			task.delay(8, function()
+				if snd and snd.Parent then
+					local idx = table.find(activeAlertSounds, snd)
+					if idx then table.remove(activeAlertSounds, idx) end
+					pcall(function() snd:Destroy() end)
+				end
+			end)
+		end)
+	end
 end
 
 local function IsTeammate(player)
@@ -469,7 +557,7 @@ local function ensureSilentAimHook()
 	end)
 end
 
--- UI Silent Aim (aucun hold requis, tu as juste à shoot)
+-- UI Silent Aim
 local SilentBox = Tabs.SilentAim:AddLeftGroupbox("Silent Aim")
 local SilentEnabledToggle = SilentBox:AddToggle("SilentAimEnabled", {
 	Text = "Enable Silent Aim",
@@ -621,6 +709,47 @@ local ServerBox = Tabs.Server:AddLeftGroupbox("Server Actions")
 ServerBox:AddButton({ Text = "Server Hop", Func = serverHop })
 ServerBox:AddButton({ Text = "Rejoin", Func = rejoinServer })
 
+-- UI Sound Alert Library (onglet Server à droite)
+local AlertBox = Tabs.Server:AddRightGroupbox("Player Join Sound Alert")
+local JoinAlertToggle = AlertBox:AddToggle("JoinAlertEnabled", {
+	Text = "Enable Join Alert",
+	Default = State.JoinAlert.Enabled,
+	Callback = function(v) State.JoinAlert.Enabled = v end,
+})
+local JoinAlertNotifyToggle = AlertBox:AddToggle("JoinAlertNotify", {
+	Text = "Show Notification",
+	Default = State.JoinAlert.NotifyChat,
+	Callback = function(v) State.JoinAlert.NotifyChat = v end,
+})
+
+local defaultSoundIdx = table.find(SoundNamesList, State.JoinAlert.SelectedSound) or 1
+local JoinSoundDropdown = AlertBox:AddDropdown("JoinAlertSoundLib", {
+	Text = "Sound Library",
+	Values = SoundNamesList,
+	Default = defaultSoundIdx,
+	Multi = false,
+	Callback = function(v)
+		if v and SoundLibrary[tostring(v)] then
+			State.JoinAlert.SelectedSound = tostring(v)
+		end
+	end,
+})
+
+local JoinVolumeSlider = AlertBox:AddSlider("JoinAlertVolume", {
+	Text = "Volume Boost (Max 10)",
+	Default = State.JoinAlert.VolumeBoost,
+	Min = 1, Max = 10, Rounding = 0,
+	Callback = function(v) State.JoinAlert.VolumeBoost = v end,
+})
+
+AlertBox:AddButton({
+	Text = "Test Sound",
+	Func = function()
+		playJoinAlertSound(State.JoinAlert.SelectedSound)
+		notify("Test son : " .. tostring(State.JoinAlert.SelectedSound) .. " (Vol: " .. tostring(State.JoinAlert.VolumeBoost) .. ")")
+	end,
+})
+
 -- Configs locales
 local function listConfigs()
 	if Workspace and type(Workspace.ListConfigs) == "function" then
@@ -732,6 +861,13 @@ local function syncUIWithState()
 		if ESPBoxesToggle and ESPBoxesToggle.SetValue then ESPBoxesToggle:SetValue(State.ESP.ShowBoxes) end
 		if ESPNamesToggle and ESPNamesToggle.SetValue then ESPNamesToggle:SetValue(State.ESP.ShowNames) end
 		if ESPDistToggle and ESPDistToggle.SetValue then ESPDistToggle:SetValue(State.ESP.ShowDistance) end
+
+		if JoinAlertToggle and JoinAlertToggle.SetValue then JoinAlertToggle:SetValue(State.JoinAlert.Enabled) end
+		if JoinAlertNotifyToggle and JoinAlertNotifyToggle.SetValue then JoinAlertNotifyToggle:SetValue(State.JoinAlert.NotifyChat) end
+		if JoinSoundDropdown and JoinSoundDropdown.SetValue and SoundLibrary[State.JoinAlert.SelectedSound] then
+			JoinSoundDropdown:SetValue(State.JoinAlert.SelectedSound)
+		end
+		if JoinVolumeSlider and JoinVolumeSlider.SetValue then JoinVolumeSlider:SetValue(State.JoinAlert.VolumeBoost) end
 	end)
 end
 
@@ -865,11 +1001,14 @@ local function unloadThisInstance()
 	State.SilentAim.Enabled = false
 	State.SilentAim.ShowFOV = false
 	State.ESP.Enabled = false
+	State.JoinAlert.Enabled = false
 
 	for _, c in ipairs(Connections) do
 		pcall(function() c:Disconnect() end)
 	end
 	table.clear(Connections)
+
+	clearAlertSounds()
 
 	for plr in pairs(ESP_Objects) do
 		removeESP(plr)
@@ -892,6 +1031,7 @@ local function UnloadAllVersions()
 
 	unloadThisInstance()
 	cleanupLegacyGlobals()
+	clearAlertSounds()
 
 	if g and type(g.lpl_AllCleanups) == "table" then
 		local listCopy = {}
@@ -957,7 +1097,27 @@ end
 for _, p in ipairs(Players:GetPlayers()) do
 	createESP(p)
 end
-table.insert(Connections, Players.PlayerAdded:Connect(createESP))
+
+-- Détection d'arrivée d'un joueur en cours de partie + alerte sonore
+table.insert(Connections, Players.PlayerAdded:Connect(function(plr)
+	if isUnloaded then return end
+	createESP(plr)
+
+	if plr == LocalPlayer then return end
+
+	-- Ignore les joueurs déjà en train de charger dans les 3 premières secondes
+	if (os.clock() - scriptStartTime) < 3 then
+		return
+	end
+
+	if State.JoinAlert.Enabled then
+		playJoinAlertSound(State.JoinAlert.SelectedSound)
+		if State.JoinAlert.NotifyChat then
+			notify("[ALERTE] " .. plr.DisplayName .. " (@" .. plr.Name .. ") a rejoint la partie !")
+		end
+	end
+end))
+
 table.insert(Connections, Players.PlayerRemoving:Connect(removeESP))
 
 ConfigBox:AddButton({
