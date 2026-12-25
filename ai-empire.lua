@@ -1,5 +1,7 @@
 -- AI Empire Tycoon | made by lpl
--- Rayfield UI with native fallback, live option hints, cleanup, config persistence, and B2B automation
+-- Version 2.0 (major: balanced scoring, live option hints, version tracking, safer UI open)
+
+local VERSION = "2.0"
 
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -20,6 +22,7 @@ local ConfigPaths = {
 }
 
 local State = {
+	version = VERSION,
 	running = true,
 	antiAfk = true,
 	autoOpenUi = false,
@@ -132,13 +135,14 @@ end
 if g then
 	g.AI_EmpireCleanup = unload
 	g.AI_EmpireRunning = true
+	g.AI_EmpireVersion = VERSION
 end
 
 local function notify(msg)
 	if State.library and type(State.library.Notify) == "function" then
 		pcall(function()
 			State.library:Notify({
-				Title = "AI Empire Tycoon | made by lpl",
+				Title = "AI Empire Tycoon v" .. VERSION .. " | made by lpl",
 				Content = tostring(msg),
 				Duration = 3,
 			})
@@ -183,6 +187,7 @@ local function saveProfile(name, onlyIfNew)
 		return false
 	end
 	local payload = {
+		version = VERSION,
 		antiAfk = State.antiAfk,
 		autoOpenUi = State.autoOpenUi,
 		autoRoll = State.autoRoll,
@@ -315,12 +320,8 @@ local function isModalOpen(modal)
 	if not modal then return false end
 	local cur = modal
 	while cur and cur ~= LocalPlayer do
-		if cur:IsA("ScreenGui") and not cur.Enabled then
-			return false
-		end
-		if cur:IsA("GuiObject") and not cur.Visible then
-			return false
-		end
+		if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
 		cur = cur.Parent
 	end
 	return true
@@ -437,7 +438,7 @@ local function evaluateOffers()
 	local modal = select(1, getContractsModal())
 	local listArea = getListArea()
 	local modalVisible = isModalOpen(modal)
-	local lines = { "=== AI EMPIRE B2B REPORT (" .. State.mode .. ") ===" }
+	local lines = { "=== AI EMPIRE B2B REPORT v" .. VERSION .. " (" .. State.mode .. ") ===" }
 
 	if not listArea then
 		table.insert(lines, "ContractsModal not found.")
@@ -510,8 +511,8 @@ local function evaluateOffers()
 	end)
 
 	table.insert(lines, string.format(
-		"UI=%s | Active=%s | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
-		tostring(modalVisible), tostring(hasActive), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
+		"v%s | UI=%s | Active=%s | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
+		VERSION, tostring(modalVisible), tostring(hasActive), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
 	))
 	for i, item in ipairs(ranked) do
 		table.insert(lines, string.format(
@@ -543,7 +544,6 @@ local function tryFreeRoll()
 	return false
 end
 
--- Rayfield loader
 local function loadRayfield()
 	local ok, lib = pcall(function()
 		return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
@@ -576,8 +576,8 @@ local lib = loadRayfield()
 if lib then
 	State.library = lib
 	local win = lib:CreateWindow({
-		Name = "AI Empire Tycoon | made by lpl",
-		LoadingTitle = "AI Empire Tycoon",
+		Name = "AI Empire Tycoon v" .. VERSION .. " | made by lpl",
+		LoadingTitle = "AI Empire Tycoon v" .. VERSION,
 		LoadingSubtitle = "made by lpl",
 		ConfigurationSaving = { Enabled = false },
 		KeySystem = false,
@@ -724,7 +724,7 @@ if lib then
 	})
 
 	local creditsTab = win:CreateTab("Credits", 4483362458)
-	creditsTab:CreateLabel("AI Empire Tycoon | made by lpl")
+	creditsTab:CreateLabel("AI Empire Tycoon v" .. VERSION .. " | made by lpl")
 	creditsTab:CreateLabel("Scoring: balanced (profit/min + long contract bias)")
 	creditsTab:CreateLabel("UI: Rayfield with native fallback")
 else
@@ -753,7 +753,7 @@ else
 	title.TextColor3 = Color3.new(1, 1, 1)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 12
-	title.Text = "AI Empire Tycoon | made by lpl"
+	title.Text = "AI Empire Tycoon v" .. VERSION .. " | made by lpl"
 	title.Parent = frame
 
 	local closeBtn = Instance.new("TextButton")
@@ -781,6 +781,8 @@ end
 if g and type(g.AI_EmpireAutoload) == "string" and g.AI_EmpireAutoload ~= "" then
 	loadProfile(g.AI_EmpireAutoload, true)
 end
+
+notify("Loaded v" .. VERSION)
 
 local lastAfkTick = os.clock()
 
