@@ -1,487 +1,701 @@
--- B2B Night AFK (Rayfield + fallback UI, cleanup auto, clipboard)
--- Auto Roll gratuit + Hook UUID RollB2BOffers + Smart Pick + Accept UUID/UI + Anti-AFK
+-- AI Empire Tycoon | made by lpl
+-- Rayfield UI with native fallback, cleanup, config persistence, Anti-AFK, free roll, and failsafe pick
+
+local g = (type(getgenv) == "function") and getgenv() or nil
 
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 
-local ENV_KEY = "__B2B_NIGHT_RAYFIELD__"
-local FALLBACK_NAME = "B2BNightFallbackGui"
+local LocalPlayer = Players.LocalPlayer
+local FALLBACK_GUI_NAME = "AI_EmpireFallbackGui"
 
-local function getEnv()
-	return (getgenv and getgenv()) or shared
-end
-
-local function copyClip(txt)
-	local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
-	if type(fn) == "function" then
-		return pcall(fn, txt)
-	end
-	return false
-end
-
-local function getUiParent()
-	local ok, g = pcall(function() return gethui and gethui() end)
-	if ok and typeof(g) == "Instance" then return g end
-	local okCore = pcall(function() return CoreGui:GetChildren() end)
-	if okCore then return CoreGui end
-	local lp = Players.LocalPlayer
-	return lp and lp:FindFirstChildOfClass("PlayerGui")
-end
-
-local function cleanup()
-	local env = getEnv()
-	if env and env[ENV_KEY] then
-		local st = env[ENV_KEY]
-		st.running = false
-		st.autoRoll = false
-		st.autoAccept = false
-		st.antiAfk = false
-		for _, c in ipairs(st.conns or {}) do
-			pcall(function() c:Disconnect() end)
-		end
-		if st.win and st.win.Destroy then pcall(function() st.win:Destroy() end) end
-		if st.lib and st.lib.Destroy then pcall(function() st.lib:Destroy() end) end
-		if st.fallback then pcall(function() st.fallback:Destroy() end) end
-		env[ENV_KEY] = nil
-	end
-	local lp = Players.LocalPlayer
-	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-	for _, parent in ipairs({CoreGui, pg}) do
-		if parent then
-			local old = parent:FindFirstChild(FALLBACK_NAME)
-			if old then pcall(function() old:Destroy() end) end
-		end
-	end
-end
-
-cleanup()
-
-local state = {
-	running = true,
-	autoRoll = true,
-	autoAccept = true,
-	antiAfk = true,
-	mode = "rate", -- "rate" (Reward/min) ou "total" (Reward)
-	conns = {},
-	lib = nil,
-	win = nil,
-	fallback = nil,
-	fallbackBox = nil,
-	lastReport = "",
-	lastAcceptedKey = nil,
-	failStreak = 0,
-	lastRollAt = 0,
-	capturedUuids = {},
-	capturedQueue = {},
-}
-local env = getEnv()
-if env then env[ENV_KEY] = state end
-
-local lp = Players.LocalPlayer
-if lp then
-	table.insert(state.conns, lp.Idled:Connect(function()
-		if not state.running or not state.antiAfk then return end
-		pcall(function()
-			VirtualUser:CaptureController()
-			VirtualUser:ClickButton2(Vector2.new())
-		end)
-	end))
-end
-
-local Remotes = ReplicatedStorage:FindFirstChild("Shared")
-	and ReplicatedStorage.Shared:FindFirstChild("Remotes")
-local RF_Roll = Remotes and Remotes:FindFirstChild("RollB2BOffers")
-local RF_Accept = Remotes and Remotes:FindFirstChild("AcceptB2BOffer")
-
-local UUID_PAT = "%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x"
-local SUFFIX = { [""] = 1, K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18 }
-
-local function parseScaled(str)
-	if type(str) ~= "string" then return 0 end
-	local clean = string.gsub(str, "\194\160", " ")
-	local num, suf = string.match(string.upper(clean), "([0-9]+%.?[0-9]*)%s*(QA|QI|[KMBT])?")
-	if not num then return 0 end
-	return (tonumber(num) or 0) * (SUFFIX[suf or ""] or 1)
-end
-
-local function parseMinutes(str)
-	if type(str) ~= "string" then return nil end
-	local h = tonumber(string.match(str, "(%d+)%s*h"))
-	local m = tonumber(string.match(str, "(%d+)%s*m"))
-	if not h and not m then return nil end
-	return (h or 0) * 60 + (m or 0)
-end
-
-local function parseClockSec(str)
-	local h, m, s = string.match(tostring(str or ""), "(%d+):(%d+):(%d+)")
-	if not h then return nil end
-	return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
-end
-
-local function recordUuid(id)
-	local m = string.match(tostring(id or ""), UUID_PAT)
-	if not m or state.capturedUuids[m] then return end
-	state.capturedUuids[m] = true
-	table.insert(state.capturedQueue, m)
-	if #state.capturedQueue > 30 then
-		local old = table.remove(state.capturedQueue, 1)
-		state.capturedUuids[old] = nil
-	end
-end
-
-local function harvestUuids(val, depth, seen)
-	depth = depth or 0
-	seen = seen or {}
-	if depth > 4 then return end
-	if type(val) == "string" then
-		recordUuid(val)
-		return
-	end
-	if type(val) ~= "table" or seen[val] then return end
-	seen[val] = true
-	for k, v in pairs(val) do
-		recordUuid(k)
-		harvestUuids(v, depth + 1, seen)
-	end
-end
-
-local function extractUuidFromCard(card)
-	local ok, attrs = pcall(function() return card:GetAttributes() end)
-	if ok and type(attrs) == "table" then
-		for _, v in pairs(attrs) do
-			local m = string.match(tostring(v or ""), UUID_PAT)
-			if m then return m end
-		end
-	end
-	for _, d in ipairs(card:GetDescendants()) do
-		if d:IsA("ValueBase") then
-			local m = string.match(tostring(d.Value or ""), UUID_PAT)
-			if m then return m end
-		end
-		local okD, aD = pcall(function() return d:GetAttributes() end)
-		if okD and type(aD) == "table" then
-			for _, v in pairs(aD) do
-				local m = string.match(tostring(v or ""), UUID_PAT)
-				if m then return m end
-			end
-		end
-	end
-	return string.match(card.Name, UUID_PAT)
-end
-
--- Hook léger sur RollB2BOffers pour récupérer les UUID renvoyés par le serveur
-if RF_Roll and RF_Roll:IsA("RemoteFunction") and type(hookfunction) == "function" then
-	local oldInvoke
-	oldInvoke = hookfunction(RF_Roll.InvokeServer, function(self, ...)
-		local res = { oldInvoke(self, ...) }
-		if state.running and self == RF_Roll then
-			pcall(function() harvestUuids(res, 0) end)
-		end
-		return unpack(res)
-	end)
-end
-
-local function getListArea()
-	local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
-	local modal = pg
-		and pg:FindFirstChild("MainHUD")
-		and pg.MainHUD:FindFirstChild("SafeAreaFrame")
-		and pg.MainHUD.SafeAreaFrame:FindFirstChild("ContractsModal")
-	return modal
-		and modal:FindFirstChild("Window")
-		and modal.Window:FindFirstChild("Body")
-		and modal.Window.Body:FindFirstChild("Layout")
-		and modal.Window.Body.Layout:FindFirstChild("ListArea")
-end
-
-local RARITY_BONUS = {
-	["обычный"] = 1.0,
-	["приоритетный"] = 1.07,
-	["срочный"] = 0.95,
-	["крупный"] = 1.06,
-	["энтерпрайз"] = 1.11,
+local ConfigPaths = {
+    Root = "lpl_empire_configs",
+    Profiles = "lpl_empire_configs/profiles",
+    GlobalAutoload = "lpl_empire_configs/autoload_global.json",
+    PlaceAutoload = "lpl_empire_configs/autoload_place.json",
 }
 
-local function evalOffers()
-	local listArea = getListArea()
-	local lines = { "=== B2B NIGHT SMART PICK (" .. state.mode .. ") ===" }
-	if not listArea then
-		table.insert(lines, "ContractsModal fermé/introuvable.")
-		return table.concat(lines, "\n"), {}, false, false
-	end
+local State = {
+    running = true,
+    antiAfk = true,
+    autoOpenUi = true,
+    autoRoll = false,
+    autoPick = false,
+    interval = 8,
+    mode = "rate",
+    profileName = "default",
+    selectedProfile = "default",
+    lastReport = "",
+    lastPickAt = 0,
+    lastRollAt = 0,
+    lastOpenAt = 0,
+    failStreak = 0,
+    connections = {},
+    library = nil,
+    window = nil,
+    fallbackGui = nil,
+    fallbackBox = nil,
+}
 
-	local top = listArea:FindFirstChild("Top")
-	local summary = top and top:FindFirstChild("Summary")
-	local metrics = summary and summary:FindFirstChild("Metrics")
-
-	local capVal = metrics and metrics:FindFirstChild("Capacity") and metrics.Capacity:FindFirstChild("Value")
-	local capacity = capVal and parseScaled(capVal.Text) or 0
-
-	local timerVal = metrics and metrics:FindFirstChild("RollTimer") and metrics.RollTimer:FindFirstChild("Value")
-	local timerSec = timerVal and parseClockSec(timerVal.Text)
-
-	local rollBtn = summary and summary:FindFirstChild("Buttons") and summary.Buttons:FindFirstChild("RollButton")
-	local rollVariant = ""
-	if rollBtn then
-		pcall(function() rollVariant = tostring(rollBtn:GetAttribute("Variant") or "") end)
-	end
-	local canFreeRoll = (timerSec ~= nil and timerSec <= 0) or (string.lower(rollVariant) ~= "disabled" and timerSec == nil)
-
-	local activeContract = listArea:FindFirstChild("ActiveContract")
-	local hasActive = activeContract and activeContract.Visible or false
-
-	local offersFolder = listArea:FindFirstChild("Offers")
-	local ranked = {}
-
-	if offersFolder then
-		for _, card in ipairs(offersFolder:GetChildren()) do
-			if card:IsA("GuiObject") then
-				local reward, needTps = 0, 0
-				local dueMin, runMin = nil, nil
-				local rarityMult = 1.0
-				local acceptBtn = nil
-				local uuid = extractUuidFromCard(card)
-
-				for _, d in ipairs(card:GetDescendants()) do
-					if d:IsA("GuiButton") then
-						local tl = string.lower(d.Name .. " " .. (d:IsA("TextButton") and d.Text or ""))
-						if string.find(tl, "accept", 1, true) or string.find(tl, "принять", 1, true) or not acceptBtn then
-							acceptBtn = d
-						end
-					elseif d:IsA("TextLabel") and d.Text ~= "" then
-						local t = string.gsub(d.Text, "\194\160", " ")
-						local low = string.lower(t)
-						if RARITY_BONUS[low] then
-							rarityMult = math.max(rarityMult, RARITY_BONUS[low])
-						end
-						if string.find(t, "%$") then
-							reward = math.max(reward, parseScaled(t))
-						elseif string.find(string.upper(t), "TPS", 1, true) then
-							needTps = math.max(needTps, parseScaled(t))
-							local dp = string.match(low, "срок%s*([0-9hm%s]+)") or string.match(low, "due%s*([0-9hm%s]+)")
-							if dp then dueMin = parseMinutes(dp) end
-						elseif string.find(low, "время", 1, true) or string.find(low, "run time", 1, true) then
-							runMin = parseMinutes(t)
-						end
-					end
-				end
-
-				local fitsCap = (capacity <= 0) or (needTps <= capacity)
-				local fitsDue = (not dueMin) or (not runMin) or (runMin <= dueMin)
-				local rate = (reward > 0 and runMin and runMin > 0) and (reward / runMin) or 0
-				local score = ((state.mode == "rate") and rate or reward) * rarityMult
-				if not fitsCap then score = score * 0.1 end
-				if not fitsDue then score = score * 0.2 end
-
-				table.insert(ranked, {
-					name = card.Name,
-					uuid = uuid,
-					reward = reward,
-					rate = rate,
-					score = score,
-					fitsCap = fitsCap,
-					fitsDue = fitsDue,
-					acceptBtn = acceptBtn,
-				})
-			end
-		end
-	end
-
-	table.sort(ranked, function(a, b) return a.score > b.score end)
-	table.insert(lines, string.format("Active=%s | Timer=%ss | FreeRoll=%s | UUIDs=%d | Offers=%d",
-		tostring(hasActive), tostring(timerSec or -1), tostring(canFreeRoll), #state.capturedQueue, #ranked))
-	for i, r in ipairs(ranked) do
-		table.insert(lines, string.format("#%d %s | uuid=%s | reward=%.2e | rate=%.2e/m | score=%.2e",
-			i, r.name, tostring(r.uuid or "NONE"), r.reward, r.rate, r.score))
-	end
-
-	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive
+local function copyClipboard(text)
+    local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+    if type(fn) == "function" then
+        return pcall(fn, tostring(text or ""))
+    end
+    return false
 end
 
-local function tryAcceptRanked(ranked)
-	for _, cand in ipairs(ranked) do
-		local id = cand.uuid or state.capturedQueue[#state.capturedQueue]
-		if id and id ~= "" and RF_Accept and RF_Accept:IsA("RemoteFunction") then
-			local ok, res = pcall(function() return RF_Accept:InvokeServer(id) end)
-			if ok and res ~= false then
-				return true, "UUID OK (" .. cand.name .. "): " .. id
-			end
-		end
-		if cand.acceptBtn and type(firesignal) == "function" then
-			pcall(function() firesignal(cand.acceptBtn.MouseButton1Click) end)
-			pcall(function() firesignal(cand.acceptBtn.Activated) end)
-			return true, "UI firesignal: " .. cand.name
-		end
-	end
-	return false, "Aucun accept validé"
+local function getUiRoot()
+    local ok, hui = pcall(function() return gethui and gethui() end)
+    if ok and typeof(hui) == "Instance" then return hui end
+    local okCore = pcall(function() return CoreGui:GetChildren() end)
+    if okCore then return CoreGui end
+    return LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
 end
 
-local function tryFreeRoll()
-	if os.clock() - state.lastRollAt < 10 then return false, "cooldown" end
-	state.lastRollAt = os.clock()
-	if RF_Roll and RF_Roll:IsA("RemoteFunction") then
-		local ok, res = pcall(function() return RF_Roll:InvokeServer() end)
-		if ok then harvestUuids(res, 0) end
-		return ok, tostring(res)
-	end
-	return false, "RollB2BOffers KO"
+local function destroyPrevious()
+    if g and type(g.AI_EmpireCleanup) == "function" then
+        pcall(g.AI_EmpireCleanup)
+        g.AI_EmpireCleanup = nil
+    end
+
+    local roots = { CoreGui }
+    local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if pg then table.insert(roots, pg) end
+    local hui = getUiRoot()
+    if hui and not table.find(roots, hui) then table.insert(roots, hui) end
+
+    for _, root in ipairs(roots) do
+        for _, child in ipairs(root:GetChildren()) do
+            if child:IsA("ScreenGui") or child:IsA("Folder") or child:IsA("Frame") then
+                local n = string.lower(child.Name)
+                if string.find(n, "aiempire", 1, true) or string.find(n, "b2bnight", 1, true) or string.find(n, "rayfield", 1, true) then
+                    pcall(function() child:Destroy() end)
+                end
+            end
+        end
+    end
 end
 
-local function loadRayfield()
-	local ok, lib = pcall(function()
-		return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
-	end)
-	if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then
-		return lib
-	end
-	return nil
+destroyPrevious()
+
+local function unload()
+    if not State.running then return end
+    State.running = false
+    State.autoRoll = false
+    State.autoPick = false
+    State.autoOpenUi = false
+    State.antiAfk = false
+
+    for _, conn in ipairs(State.connections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(State.connections)
+
+    if State.window and type(State.window.Destroy) == "function" then
+        pcall(function() State.window:Destroy() end)
+    end
+    if State.library and type(State.library.Destroy) == "function" then
+        pcall(function() State.library:Destroy() end)
+    end
+    if State.fallbackGui then
+        pcall(function() State.fallbackGui:Destroy() end)
+    end
+
+    if g then
+        g.AI_EmpireRunning = false
+        g.AI_EmpireCleanup = nil
+    end
+end
+
+if g then
+    g.AI_EmpireCleanup = unload
+    g.AI_EmpireRunning = true
 end
 
 local function notify(msg)
-	if state.lib and state.lib.Notify then
-		pcall(function() state.lib:Notify({ Title = "B2B Night AFK", Content = msg, Duration = 3 }) end)
-	end
+    if State.library and type(State.library.Notify) == "function" then
+        pcall(function()
+            State.library:Notify({
+                Title = "AI Empire Tycoon | made by lpl",
+                Content = tostring(msg),
+                Duration = 3,
+            })
+        end)
+    end
+end
+
+-- File persistence
+local function hasFileIO()
+    return typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
+end
+
+local function ensureDirs()
+    if typeof(makefolder) == "function" and typeof(isfolder) == "function" then
+        for _, dir in ipairs({ ConfigPaths.Root, ConfigPaths.Profiles }) do
+            pcall(function()
+                if not isfolder(dir) then makefolder(dir) end
+            end)
+        end
+    end
+end
+
+local function sanitizeName(name)
+    local clean = tostring(name or ""):gsub("^%s+", ""):gsub("%s+$", ""):gsub("[^%w_%-]", "_")
+    return clean ~= "" and clean or "default"
+end
+
+local function getProfilePath(name)
+    return ConfigPaths.Profiles .. "/" .. sanitizeName(name) .. ".json"
+end
+
+local function listProfiles()
+    ensureDirs()
+    local names = {}
+    if typeof(listfiles) == "function" then
+        local ok, files = pcall(listfiles, ConfigPaths.Profiles)
+        if ok and type(files) == "table" then
+            for _, f in ipairs(files) do
+                local base = tostring(f):match("([^/\\]+)%.json$")
+                if base and base ~= "" then table.insert(names, base) end
+            end
+        end
+    end
+    table.sort(names)
+    if #names == 0 then table.insert(names, "default") end
+    return names
+end
+
+local function saveProfile(name, onlyIfNew)
+    if not hasFileIO() then
+        notify("File system API unavailable.")
+        return false
+    end
+    ensureDirs()
+    local target = sanitizeName(name)
+    local path = getProfilePath(target)
+    if onlyIfNew and isfile(path) then
+        notify("Profile already exists: " .. target)
+        return false
+    end
+    local payload = {
+        antiAfk = State.antiAfk,
+        autoOpenUi = State.autoOpenUi,
+        autoRoll = State.autoRoll,
+        autoPick = State.autoPick,
+        interval = State.interval,
+        mode = State.mode,
+    }
+    local ok = pcall(function()
+        writefile(path, HttpService:JSONEncode(payload))
+    end)
+    if ok then
+        State.profileName = target
+        State.selectedProfile = target
+        notify("Saved profile: " .. target)
+        return true
+    end
+    notify("Failed to save profile: " .. target)
+    return false
+end
+
+local function loadProfile(name, silent)
+    if not hasFileIO() then
+        if not silent then notify("File system API unavailable.") end
+        return false
+    end
+    local target = sanitizeName(name)
+    local path = getProfilePath(target)
+    if not isfile(path) then
+        if not silent then notify("Profile not found: " .. target) end
+        return false
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" then return false end
+    local okDec, data = pcall(HttpService.JSONDecode, HttpService, raw)
+    if not okDec or type(data) ~= "table" then return false end
+
+    if type(data.antiAfk) == "boolean" then State.antiAfk = data.antiAfk end
+    if type(data.autoOpenUi) == "boolean" then State.autoOpenUi = data.autoOpenUi end
+    if type(data.autoRoll) == "boolean" then State.autoRoll = data.autoRoll end
+    if type(data.autoPick) == "boolean" then State.autoPick = data.autoPick end
+    if tonumber(data.interval) then State.interval = math.clamp(tonumber(data.interval), 5, 20) end
+    if data.mode == "rate" or data.mode == "total" then State.mode = data.mode end
+
+    State.profileName = target
+    State.selectedProfile = target
+    if not silent then notify("Loaded profile: " .. target) end
+    return true
+end
+
+local function setAutoload(filePath, label)
+    if not hasFileIO() then return end
+    ensureDirs()
+    local target = sanitizeName(State.selectedProfile or State.profileName)
+    saveProfile(target, false)
+    pcall(function()
+        writefile(filePath, HttpService:JSONEncode({ name = target }))
+    end)
+    notify("Autoload set (" .. label .. "): " .. target)
+end
+
+-- Anti-AFK
+local function sendAntiAfk()
+    if not State.running or not State.antiAfk then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end
+
+if LocalPlayer then
+    table.insert(State.connections, LocalPlayer.Idled:Connect(sendAntiAfk))
+end
+
+-- B2B Contracts automation
+local Remotes = ReplicatedStorage:FindFirstChild("Shared")
+    and ReplicatedStorage.Shared:FindFirstChild("Remotes")
+local RF_Roll = Remotes and Remotes:FindFirstChild("RollB2BOffers")
+
+local SUFFIX = { [""] = 1, K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18 }
+local RARITY_BONUS = {
+    ["обычный"] = 1.0,
+    ["приоритетный"] = 1.06,
+    ["срочный"] = 0.96,
+    ["крупный"] = 1.05,
+    ["энтерпрайз"] = 1.10,
+}
+
+local function normalizeText(value)
+    return string.gsub(tostring(value or ""), "\194\160", " ")
+end
+
+local function parseScaled(text)
+    local clean = string.upper(normalizeText(text))
+    local num, suf = string.match(clean, "([0-9]+%.?[0-9]*)%s*(QA|QI|[KMBT])?")
+    if not num then return 0 end
+    return (tonumber(num) or 0) * (SUFFIX[suf or ""] or 1)
+end
+
+local function parseMinutes(text)
+    local low = string.lower(normalizeText(text))
+    local h = tonumber(string.match(low, "(%d+)%s*h"))
+    local m = tonumber(string.match(low, "(%d+)%s*m"))
+    if not h and not m then return nil end
+    return (h or 0) * 60 + (m or 0)
+end
+
+local function parseClockSeconds(text)
+    local h, m, s = string.match(tostring(text or ""), "(%d+):(%d+):(%d+)")
+    if not h then return nil end
+    return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+end
+
+local function getContractsModal()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local hud = pg and pg:FindFirstChild("MainHUD")
+    local safe = hud and hud:FindFirstChild("SafeAreaFrame")
+    return safe and safe:FindFirstChild("ContractsModal"), hud
+end
+
+local function getListArea()
+    local modal = select(1, getContractsModal())
+    return modal
+        and modal:FindFirstChild("Window")
+        and modal.Window:FindFirstChild("Body")
+        and modal.Window.Body:FindFirstChild("Layout")
+        and modal.Window.Body.Layout:FindFirstChild("ListArea")
+end
+
+local function clickButton(btn)
+    if not btn or not btn:IsA("GuiButton") then return false end
+    local fired = false
+    if type(firesignal) == "function" then
+        fired = pcall(function() firesignal(btn.MouseButton1Click) end) or fired
+        fired = pcall(function() firesignal(btn.Activated) end) or fired
+    end
+    if not fired and type(getconnections) == "function" then
+        for _, sigName in ipairs({ "MouseButton1Click", "Activated" }) do
+            local ok, conns = pcall(getconnections, btn[sigName])
+            if ok and type(conns) == "table" then
+                for _, conn in ipairs(conns) do
+                    if conn.Function then
+                        pcall(conn.Function)
+                        fired = true
+                    end
+                end
+            end
+        end
+    end
+    return fired
+end
+
+local function openContractsUi()
+    if os.clock() - State.lastOpenAt < 4 then return false end
+    State.lastOpenAt = os.clock()
+
+    local modal, hud = getContractsModal()
+    if not modal then return false end
+    if modal.Visible then return true end
+
+    if hud then
+        for _, desc in ipairs(hud:GetDescendants()) do
+            if desc:IsA("GuiButton") then
+                local n = string.lower(desc.Name)
+                if string.find(n, "contract", 1, true) or string.find(n, "b2b", 1, true) then
+                    if clickButton(desc) then
+                        task.wait(0.25)
+                        if modal.Visible then return true end
+                    end
+                end
+            end
+        end
+    end
+
+    pcall(function() modal.Visible = true end)
+    return modal.Visible
+end
+
+local function evaluateOffers()
+    local modal = select(1, getContractsModal())
+    local listArea = getListArea()
+    local modalVisible = modal and modal.Visible or false
+    local lines = { "=== AI EMPIRE B2B REPORT (" .. State.mode .. ") ===" }
+
+    if not listArea then
+        table.insert(lines, "ContractsModal not found.")
+        return table.concat(lines, "\n"), {}, false, false, false
+    end
+
+    local summary = listArea:FindFirstChild("Top") and listArea.Top:FindFirstChild("Summary")
+    local metrics = summary and summary:FindFirstChild("Metrics")
+    local capVal = metrics and metrics:FindFirstChild("Capacity") and metrics.Capacity:FindFirstChild("Value")
+    local capacity = capVal and parseScaled(capVal.Text) or 0
+
+    local timerVal = metrics and metrics:FindFirstChild("RollTimer") and metrics.RollTimer:FindFirstChild("Value")
+    local timerSec = timerVal and parseClockSeconds(timerVal.Text)
+
+    local rollBtn = summary and summary:FindFirstChild("Buttons") and summary.Buttons:FindFirstChild("RollButton")
+    local rollVariant = ""
+    if rollBtn then
+        pcall(function() rollVariant = tostring(rollBtn:GetAttribute("Variant") or "") end)
+    end
+    local canFreeRoll = (timerSec ~= nil and timerSec <= 0) or (string.lower(rollVariant) ~= "disabled" and timerSec == nil)
+
+    local activeContract = listArea:FindFirstChild("ActiveContract")
+    local hasActive = activeContract and activeContract.Visible or false
+
+    local offersFolder = listArea:FindFirstChild("Offers")
+    local ranked = {}
+
+    if offersFolder then
+        for _, card in ipairs(offersFolder:GetChildren()) do
+            if card:IsA("GuiObject") then
+                local titleLbl = card:FindFirstChild("Title", true)
+                local rewardLbl = card:FindFirstChild("Reward", true)
+                local reqLbl = card:FindFirstChild("RequiredTps", true)
+                local estLbl = card:FindFirstChild("Estimate", true)
+                local acceptBtn = card:FindFirstChild("AcceptButton", true)
+
+                local title = titleLbl and normalizeText(titleLbl.Text) or card.Name
+                local reward = rewardLbl and parseScaled(rewardLbl.Text) or 0
+                local reqText = reqLbl and string.lower(normalizeText(reqLbl.Text)) or ""
+                local needTps = reqLbl and parseScaled(reqLbl.Text) or 0
+                local dueMin = parseMinutes(string.match(reqText, "срок%s*([0-9hm%s]+)") or string.match(reqText, "due%s*([0-9hm%s]+)") or "")
+                local runMin = estLbl and parseMinutes(estLbl.Text) or nil
+
+                local rarityMult = 1.0
+                for _, desc in ipairs(card:GetDescendants()) do
+                    if desc:IsA("TextLabel") and desc.Name == "Label" then
+                        local bonus = RARITY_BONUS[string.lower(normalizeText(desc.Text))]
+                        if bonus then rarityMult = math.max(rarityMult, bonus) end
+                    end
+                end
+
+                local fitsCap = (capacity <= 0) or (needTps <= capacity)
+                local fitsDue = (not dueMin) or (not runMin) or (runMin <= dueMin)
+                local rate = (reward > 0 and runMin and runMin > 0) and (reward / runMin) or 0
+                local score = ((State.mode == "total") and reward or rate) * rarityMult
+                if not fitsCap then score *= 0.1 end
+                if not fitsDue then score *= 0.2 end
+
+                table.insert(ranked, {
+                    name = card.Name,
+                    title = title,
+                    reward = reward,
+                    rate = rate,
+                    score = score,
+                    acceptBtn = acceptBtn,
+                })
+            end
+        end
+    end
+
+    table.sort(ranked, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.name < b.name
+    end)
+
+    table.insert(lines, string.format(
+        "UI=%s | Active=%s | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
+        tostring(modalVisible), tostring(hasActive), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
+    ))
+    for i, item in ipairs(ranked) do
+        table.insert(lines, string.format(
+            "#%d %s (%s) | reward=%.3e | rate=%.3e/m | score=%.3e",
+            i, item.name, item.title, item.reward, item.rate, item.score
+        ))
+    end
+
+    return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible
+end
+
+local function pickBest(ranked)
+    for _, cand in ipairs(ranked) do
+        if cand.acceptBtn and clickButton(cand.acceptBtn) then
+            return true, "PICK OK: " .. cand.name .. " (" .. cand.title .. ")"
+        end
+    end
+    return false, "AcceptButton not available"
+end
+
+local function tryFreeRoll()
+    local minGap = math.max(5, State.interval)
+    if os.clock() - State.lastRollAt < minGap then return false end
+    State.lastRollAt = os.clock()
+    if RF_Roll and RF_Roll:IsA("RemoteFunction") then
+        local ok = pcall(function() RF_Roll:InvokeServer() end)
+        return ok
+    end
+    return false
+end
+
+-- Rayfield loader
+local function loadRayfield()
+    local ok, lib = pcall(function()
+        return loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+    end)
+    if ok and type(lib) == "table" and type(lib.CreateWindow) == "function" then
+        return lib
+    end
+    return nil
 end
 
 local lib = loadRayfield()
 if lib then
-	state.lib = lib
-	local win = lib:CreateWindow({
-		Name = "B2B Night AFK",
-		LoadingTitle = "Smart Pick + Auto Roll",
-		LoadingSubtitle = "Cleanup + Clipboard",
-		ConfigurationSaving = { Enabled = false },
-		KeySystem = false,
-	})
-	state.win = win
+    State.library = lib
+    local win = lib:CreateWindow({
+        Name = "AI Empire Tycoon | made by lpl",
+        LoadingTitle = "AI Empire Tycoon",
+        LoadingSubtitle = "made by lpl",
+        ConfigurationSaving = { Enabled = false },
+        KeySystem = false,
+    })
+    State.window = win
 
-	local tab = win:CreateTab("Night AFK", 4483362458)
-	tab:CreateToggle({
-		Name = "Auto Roll Bids (gratuit)",
-		CurrentValue = true,
-		Callback = function(v) state.autoRoll = v end,
-	})
-	tab:CreateToggle({
-		Name = "Smart Auto-Accept",
-		CurrentValue = true,
-		Callback = function(v) state.autoAccept = v end,
-	})
-	tab:CreateToggle({
-		Name = "Anti-AFK léger",
-		CurrentValue = true,
-		Callback = function(v) state.antiAfk = v end,
-	})
-	tab:CreateDropdown({
-		Name = "Critère Smart Pick",
-		Options = { "rate", "total" },
-		CurrentOption = { "rate" },
-		Callback = function(opt)
-			local val = type(opt) == "table" and opt[1] or opt
-			if val == "total" or val == "rate" then state.mode = val end
-		end,
-	})
-	tab:CreateButton({
-		Name = "Scan & Copier Rapport",
-		Callback = function()
-			local rep = evalOffers()
-			state.lastReport = rep
-			local ok = copyClip(rep)
-			notify(ok and "Rapport copié." or "Clipboard KO.")
-		end,
-	})
-	tab:CreateButton({
-		Name = "Fermer & Détruire",
-		Callback = cleanup,
-	})
+    local mainTab = win:CreateTab("Contracts", 4483362458)
+    mainTab:CreateToggle({
+        Name = "Anti-AFK",
+        CurrentValue = true,
+        Callback = function(v) State.antiAfk = v end,
+    })
+    mainTab:CreateToggle({
+        Name = "Auto-Open Contracts When Ready",
+        CurrentValue = false,
+        Callback = function(v) State.autoOpenUi = v end,
+    })
+    mainTab:CreateToggle({
+        Name = "Auto Roll Free Bids",
+        CurrentValue = false,
+        Callback = function(v) State.autoRoll = v end,
+    })
+    mainTab:CreateToggle({
+        Name = "Auto Pick Best Failsafe",
+        CurrentValue = false,
+        Callback = function(v) State.autoPick = v end,
+    })
+    mainTab:CreateSlider({
+        Name = "Failsafe Interval",
+        Range = { 5, 20 },
+        Increment = 1,
+        Suffix = "s",
+        CurrentValue = 8,
+        Callback = function(v) State.interval = v end,
+    })
+    mainTab:CreateDropdown({
+        Name = "Scoring Mode",
+        Options = { "rate", "total" },
+        CurrentOption = { "rate" },
+        Callback = function(opt)
+            local val = type(opt) == "table" and opt[1] or opt
+            if val == "rate" or val == "total" then State.mode = val end
+        end,
+    })
+    mainTab:CreateButton({
+        Name = "Pick Best Now",
+        Callback = function()
+            local rep, ranked, _, hasActive = evaluateOffers()
+            State.lastReport = rep
+            if hasActive then
+                notify("A contract is already active.")
+                return
+            end
+            local ok, info = pickBest(ranked)
+            copyClipboard(rep .. "\n" .. info)
+            notify(info)
+        end,
+    })
+    mainTab:CreateButton({
+        Name = "Copy Report",
+        Callback = function()
+            local rep = evaluateOffers()
+            State.lastReport = rep
+            local ok = copyClipboard(rep)
+            notify(ok and "Report copied." or "Clipboard unavailable.")
+        end,
+    })
+
+    local cfgTab = win:CreateTab("Config", 4483362458)
+    cfgTab:CreateInput({
+        Name = "Profile Name",
+        PlaceholderText = "default",
+        RemoveTextAfterFocusLost = false,
+        Callback = function(txt)
+            State.profileName = sanitizeName(txt)
+            State.selectedProfile = State.profileName
+        end,
+    })
+    cfgTab:CreateButton({
+        Name = "Save Profile",
+        Callback = function() saveProfile(State.profileName, false) end,
+    })
+    cfgTab:CreateButton({
+        Name = "Load Profile",
+        Callback = function() loadProfile(State.selectedProfile, false) end,
+    })
+    cfgTab:CreateButton({
+        Name = "Set Autoload Global",
+        Callback = function() setAutoload(ConfigPaths.GlobalAutoload, "Global") end,
+    })
+    cfgTab:CreateButton({
+        Name = "Set Autoload Place",
+        Callback = function() setAutoload(ConfigPaths.PlaceAutoload, "Place") end,
+    })
+    cfgTab:CreateButton({
+        Name = "Unload Script",
+        Callback = unload,
+    })
+
+    local creditsTab = win:CreateTab("Credits", 4483362458)
+    creditsTab:CreateLabel("AI Empire Tycoon | made by lpl")
+    creditsTab:CreateLabel("Developer: lpl")
+    creditsTab:CreateLabel("UI Framework: Rayfield with native fallback")
 else
-	local gui = Instance.new("ScreenGui")
-	gui.Name = FALLBACK_NAME
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 999999
-	gui.Parent = getUiParent()
-	state.fallback = gui
+    local gui = Instance.new("ScreenGui")
+    gui.Name = FALLBACK_GUI_NAME
+    gui.ResetOnSpawn = false
+    gui.IgnoreGuiInset = true
+    gui.DisplayOrder = 999999
+    gui.Parent = getUiRoot()
+    State.fallbackGui = gui
 
-	local f = Instance.new("Frame")
-	f.Size = UDim2.fromOffset(460, 180)
-	f.Position = UDim2.new(0.5, -230, 0.5, -90)
-	f.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
-	f.Active = true
-	f.Draggable = true
-	f.Parent = gui
-	Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(500, 210)
+    frame.Position = UDim2.new(0.5, -250, 0.5, -105)
+    frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+    frame.Active = true
+    frame.Draggable = true
+    frame.Parent = gui
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
 
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -120, 0, 32)
-	lbl.Position = UDim2.fromOffset(10, 6)
-	lbl.BackgroundTransparency = 1
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.TextColor3 = Color3.new(1, 1, 1)
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 11
-	lbl.Text = "Fallback Night AFK (Rayfield KO)"
-	lbl.Parent = f
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, -60, 0, 30)
+    title.Position = UDim2.fromOffset(12, 6)
+    title.BackgroundTransparency = 1
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 12
+    title.Text = "AI Empire Tycoon | made by lpl"
+    title.Parent = frame
 
-	local bClose = Instance.new("TextButton")
-	bClose.Size = UDim2.fromOffset(32, 26)
-	bClose.Position = UDim2.new(1, -42, 0, 8)
-	bClose.BackgroundColor3 = Color3.fromRGB(165, 42, 42)
-	bClose.TextColor3 = Color3.new(1, 1, 1)
-	bClose.Text = "X"
-	bClose.Parent = f
-	bClose.MouseButton1Click:Connect(cleanup)
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.fromOffset(30, 24)
+    closeBtn.Position = UDim2.new(1, -40, 0, 9)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(165, 42, 42)
+    closeBtn.TextColor3 = Color3.new(1, 1, 1)
+    closeBtn.Text = "X"
+    closeBtn.Parent = frame
+    closeBtn.MouseButton1Click:Connect(unload)
 
-	local box = Instance.new("TextBox")
-	box.Size = UDim2.new(1, -20, 1, -52)
-	box.Position = UDim2.fromOffset(10, 44)
-	box.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
-	box.TextColor3 = Color3.fromRGB(215, 225, 240)
-	box.Font = Enum.Font.Code
-	box.TextSize = 10
-	box.MultiLine = true
-	box.TextEditable = false
-	box.Parent = f
-	state.fallbackBox = box
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(1, -24, 1, -50)
+    box.Position = UDim2.fromOffset(12, 40)
+    box.BackgroundColor3 = Color3.fromRGB(12, 14, 18)
+    box.TextColor3 = Color3.new(1, 1, 1)
+    box.Font = Enum.Font.Code
+    box.TextSize = 10
+    box.MultiLine = true
+    box.TextEditable = false
+    box.Parent = frame
+    State.fallbackBox = box
 end
 
+if g and type(g.AI_EmpireAutoload) == "string" and g.AI_EmpireAutoload ~= "" then
+    loadProfile(g.AI_EmpireAutoload, true)
+end
+
+local lastAfkTick = os.clock()
+
 task.spawn(function()
-	while state.running do
-		local rep, ranked, canFreeRoll, hasActive = evalOffers()
-		state.lastReport = rep
-		if state.fallbackBox then state.fallbackBox.Text = rep end
+    while State.running do
+        if State.antiAfk and (os.clock() - lastAfkTick >= 240) then
+            lastAfkTick = os.clock()
+            sendAntiAfk()
+        end
 
-		if state.autoRoll and canFreeRoll and not hasActive then
-			local ok = tryFreeRoll()
-			state.failStreak = ok and 0 or (state.failStreak + 1)
-			task.wait(0.8)
-			rep, ranked = evalOffers()
-		end
+        local rep, ranked, canFreeRoll, hasActive, modalVisible = evaluateOffers()
+        State.lastReport = rep
+        if State.fallbackBox then State.fallbackBox.Text = rep end
 
-		local best = ranked[1]
-		if state.autoAccept and best and not hasActive then
-			local key = tostring(best.uuid or best.name) .. "_" .. tostring(best.reward)
-			if key ~= state.lastAcceptedKey then
-				local ok, info = tryAcceptRanked(ranked)
-				if ok then
-					state.lastAcceptedKey = key
-					state.failStreak = 0
-					copyClip(rep .. "\nACCEPTED: " .. info)
-				else
-					state.failStreak += 1
-				end
-			end
-		end
+        if not hasActive then
+            if canFreeRoll and State.autoOpenUi and not modalVisible then
+                openContractsUi()
+                task.wait(0.35)
+                rep, ranked, canFreeRoll, hasActive = evaluateOffers()
+            end
 
-		if state.failStreak >= 10 then
-			state.autoRoll = false
-			state.autoAccept = false
-			copyClip(rep .. "\nSTOPPED: 10 erreurs consécutives.")
-			notify("Night AFK coupé (10 erreurs). Rapport copié.")
-			state.failStreak = 0
-		end
+            if State.autoRoll and canFreeRoll then
+                if tryFreeRoll() then
+                    task.wait(0.8)
+                    rep, ranked, _, hasActive = evaluateOffers()
+                end
+            end
 
-		task.wait(6)
-	end
+            if State.autoPick and #ranked > 0 and (os.clock() - State.lastPickAt >= State.interval) then
+                State.lastPickAt = os.clock()
+                local ok, info = pickBest(ranked)
+                if ok then
+                    State.failStreak = 0
+                    copyClipboard(rep .. "\n" .. info)
+                else
+                    State.failStreak += 1
+                end
+            end
+        end
+
+        if State.failStreak >= 12 then
+            State.autoRoll = false
+            State.autoPick = false
+            copyClipboard(rep .. "\nSTOPPED: 12 consecutive failures.")
+            notify("Stopped after 12 consecutive failures. Report copied.")
+            State.failStreak = 0
+        end
+
+        task.wait(math.max(2, math.floor(State.interval / 2)))
+    end
 end)
