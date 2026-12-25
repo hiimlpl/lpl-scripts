@@ -1,7 +1,7 @@
 -- AI Empire Tycoon | made by lpl
--- Version 2.0 (major: balanced scoring, live option hints, version tracking, safer UI open)
+-- Version 2.1 (UI Request Bids + RollB2BOffers fallback, balanced scoring, live option hints, config persistence)
 
-local VERSION = "2.0"
+local VERSION = "2.1"
 
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -50,7 +50,7 @@ local State = {
 local OPTION_HELP = {
 	antiAfk = "Prevents idle disconnect while you stay AFK. Enabled by default.",
 	autoOpenUi = "Opens the Contracts window when a free roll is ready. Never spends Robux.",
-	autoRoll = "Triggers the free roll button when the timer reaches zero.",
+	autoRoll = "Uses Request Bids / RollButton first, then falls back to RollB2BOffers.",
 	rollWhileActive = "Attempts a free roll during an active contract to prep the next one.",
 	autoPick = "Loops Pick Best on the failsafe timer when no contract is active.",
 	mode_balanced = "Balanced: blends profit/min with longer runs for 30m+ AFK gaps.",
@@ -360,6 +360,46 @@ local function clickButton(btn)
 	return fired
 end
 
+local function isPaidRerollButton(btn)
+	if not btn then return true end
+	local nameLow = string.lower(btn.Name)
+	if string.find(nameLow, "reroll", 1, true) or string.find(nameLow, "robux", 1, true) then
+		return true
+	end
+	local txt = btn:IsA("TextButton") and string.lower(normalizeText(btn.Text)) or ""
+	if string.find(txt, "reroll", 1, true) or string.find(txt, "r$", 1, true) or string.find(txt, "robux", 1, true) then
+		return true
+	end
+	local variant = string.lower(tostring(btn:GetAttribute("Variant") or ""))
+	if string.find(variant, "paid", 1, true) or string.find(variant, "robux", 1, true) then
+		return true
+	end
+	return false
+end
+
+local function findFreeRollButton(listArea)
+	local modal = select(1, getContractsModal())
+	local roots = {}
+	if listArea then table.insert(roots, listArea) end
+	if modal and not table.find(roots, modal) then table.insert(roots, modal) end
+
+	for _, root in ipairs(roots) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			if desc:IsA("GuiButton") and not isPaidRerollButton(desc) then
+				local n = string.lower(desc.Name)
+				local txt = desc:IsA("TextButton") and string.lower(normalizeText(desc.Text)) or ""
+				local isFreeRoll = n == "rollbutton"
+					or string.find(txt, "request bids", 1, true)
+					or string.find(txt, "free roll", 1, true)
+				if isFreeRoll then
+					return desc
+				end
+			end
+		end
+	end
+	return nil
+end
+
 local function findContractsOpenButton(hud)
 	local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local roots = {}
@@ -440,12 +480,12 @@ local function evaluateOffers()
 	local modalVisible = isModalOpen(modal)
 	local lines = { "=== AI EMPIRE B2B REPORT v" .. VERSION .. " (" .. State.mode .. ") ===" }
 
-	if not listArea then
+	if not modal then
 		table.insert(lines, "ContractsModal not found.")
-		return table.concat(lines, "\n"), {}, false, false, false
+		return table.concat(lines, "\n"), {}, false, false, false, nil
 	end
 
-	local summary = listArea:FindFirstChild("Top") and listArea.Top:FindFirstChild("Summary")
+	local summary = listArea and listArea:FindFirstChild("Top") and listArea.Top:FindFirstChild("Summary")
 	local metrics = summary and summary:FindFirstChild("Metrics")
 	local capVal = metrics and metrics:FindFirstChild("Capacity") and metrics.Capacity:FindFirstChild("Value")
 	local capacity = capVal and parseScaled(capVal.Text) or 0
@@ -453,17 +493,23 @@ local function evaluateOffers()
 	local timerVal = metrics and metrics:FindFirstChild("RollTimer") and metrics.RollTimer:FindFirstChild("Value")
 	local timerSec = timerVal and parseClockSeconds(timerVal.Text)
 
-	local rollBtn = summary and summary:FindFirstChild("Buttons") and summary.Buttons:FindFirstChild("RollButton")
+	local rollBtn = findFreeRollButton(listArea)
 	local rollVariant = ""
+	local btnDisabled = false
 	if rollBtn then
 		pcall(function() rollVariant = tostring(rollBtn:GetAttribute("Variant") or "") end)
+		if rollBtn:IsA("GuiObject") and not rollBtn.Active then btnDisabled = true end
+		if string.lower(rollVariant) == "disabled" then btnDisabled = true end
 	end
-	local canFreeRoll = (timerSec ~= nil and timerSec <= 0) or (string.lower(rollVariant) ~= "disabled" and timerSec == nil)
 
-	local activeContract = listArea:FindFirstChild("ActiveContract")
-	local hasActive = activeContract and activeContract.Visible or false
+	local canFreeRoll = (rollBtn ~= nil and not btnDisabled)
+		or (timerSec ~= nil and timerSec <= 0)
 
-	local offersFolder = listArea:FindFirstChild("Offers")
+	local activeContract = listArea and listArea:FindFirstChild("ActiveContract")
+	local hasActive = (activeContract and activeContract.Visible)
+		or (modal:FindFirstChild("Cancel contract", true) ~= nil)
+
+	local offersFolder = listArea and listArea:FindFirstChild("Offers")
 	local ranked = {}
 
 	if offersFolder then
@@ -521,7 +567,7 @@ local function evaluateOffers()
 		))
 	end
 
-	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible
+	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn
 end
 
 local function pickBest(ranked)
@@ -533,10 +579,17 @@ local function pickBest(ranked)
 	return false, "AcceptButton not available"
 end
 
-local function tryFreeRoll()
+local function tryFreeRoll(rollBtn)
 	local minGap = math.max(5, State.interval)
 	if os.clock() - State.lastRollAt < minGap then return false end
 	State.lastRollAt = os.clock()
+
+	-- 1) UI free roll button first (Request Bids / RollButton)
+	if rollBtn and not isPaidRerollButton(rollBtn) and clickButton(rollBtn) then
+		return true
+	end
+
+	-- 2) Fallback remote if UI click is unavailable
 	if RF_Roll and RF_Roll:IsA("RemoteFunction") then
 		local ok = pcall(function() RF_Roll:InvokeServer() end)
 		return ok
@@ -726,6 +779,7 @@ if lib then
 	local creditsTab = win:CreateTab("Credits", 4483362458)
 	creditsTab:CreateLabel("AI Empire Tycoon v" .. VERSION .. " | made by lpl")
 	creditsTab:CreateLabel("Scoring: balanced (profit/min + long contract bias)")
+	creditsTab:CreateLabel("Roll: UI Request Bids + RollB2BOffers fallback")
 	creditsTab:CreateLabel("UI: Rayfield with native fallback")
 else
 	local gui = Instance.new("ScreenGui")
@@ -793,14 +847,14 @@ task.spawn(function()
 			sendAntiAfk()
 		end
 
-		local rep, ranked, canFreeRoll, hasActive, modalVisible = evaluateOffers()
+		local rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn = evaluateOffers()
 		State.lastReport = rep
 		if State.fallbackBox then State.fallbackBox.Text = rep end
 
 		if canFreeRoll and State.autoRoll and (not hasActive or State.rollWhileActive) then
-			if tryFreeRoll() then
+			if tryFreeRoll(rollBtn) then
 				task.wait(0.8)
-				rep, ranked, canFreeRoll, hasActive, modalVisible = evaluateOffers()
+				rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn = evaluateOffers()
 			end
 		end
 
