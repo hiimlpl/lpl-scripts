@@ -1,7 +1,7 @@
 -- AI Empire Tycoon | made by lpl
--- Version 2.7 (UI kept, fixed rate mode, no repetitive buttons, all toggles ON, ConsortiumUpdated guard)
+-- Version 2.8 (UI kept, fixed rate mode, no repetitive buttons, all toggles ON, exact Consortium Queue: N detection)
 
-local VERSION = "2.7"
+local VERSION = "2.8"
 
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -274,8 +274,6 @@ if RE_ConsortiumUpdated and RE_ConsortiumUpdated:IsA("RemoteEvent") then
 			else
 				State.consortiumPending = true
 			end
-		else
-			State.consortiumPending = true
 		end
 	end))
 end
@@ -337,40 +335,42 @@ local function isModalOpen(modal)
 	return true
 end
 
-local function isIgnoredChangelogNode(inst)
-	local cur = inst
-	while cur and cur ~= LocalPlayer do
-		local n = string.lower(cur.Name)
-		if string.find(n, "changelog", 1, true) or string.find(n, "update", 1, true) or string.find(n, "patch", 1, true) then
-			return true
-		end
-		cur = cur.Parent
-	end
-	return false
-end
-
 local function getConsortiumStatus()
-	if State.consortiumPending and (os.clock() - State.lastConsortiumEventAt < 120) then
-		return true
-	end
-
 	local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if not pg then return false end
+	if pg then
+		for _, desc in ipairs(pg:GetDescendants()) do
+			if desc:IsA("TextLabel") then
+				local txt = normalizeText(desc.Text)
+				local low = string.lower(txt)
 
-	for _, desc in ipairs(pg:GetDescendants()) do
-		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and not isIgnoredChangelogNode(desc) then
-			local nameLow = string.lower(desc.Name)
-			if string.find(nameLow, "change_", 1, true) or nameLow == "rolepurpose" or nameLow == "tagline" then
-				continue
-			end
-			local txt = string.lower(normalizeText(desc.Text))
-			if string.find(txt, "consortium contract", 1, true)
-				and (string.find(txt, "active", 1, true) or string.find(txt, "ready", 1, true) or string.find(txt, "claim", 1, true) or string.find(txt, "join", 1, true)) then
-				return true
+				-- Exact match from Queue Analyzer: "Queue: 1 · Listed: 1"
+				if desc.Name == "Summary" then
+					local qCount = tonumber(string.match(low, "queue:%s*(%d+)"))
+					if qCount then
+						if qCount > 0 then
+							return true, "Queue:" .. tostring(qCount)
+						else
+							-- Explicit 0 overrides stale event flag
+							State.consortiumPending = false
+						end
+					end
+				end
+
+				-- Direct queue card text
+				if string.find(low, "waiting for capacity", 1, true)
+					or string.find(low, "your contracts (queue)", 1, true) then
+					return true, txt
+				end
 			end
 		end
 	end
-	return false
+
+	-- Fallback to recent ConsortiumUpdated event
+	if State.consortiumPending and (os.clock() - State.lastConsortiumEventAt < 120) then
+		return true, "ConsortiumUpdated"
+	end
+
+	return false, "none"
 end
 
 local function getListArea()
@@ -512,12 +512,12 @@ local function evaluateOffers()
 	local modal = select(1, getContractsModal())
 	local listArea = getListArea()
 	local modalVisible = isModalOpen(modal)
-	local consortiumSignal = getConsortiumStatus()
+	local consortiumSignal, consortiumReason = getConsortiumStatus()
 	local lines = { "=== AI EMPIRE B2B REPORT v" .. VERSION .. " (rate) ===" }
 
 	if not modal then
 		table.insert(lines, "ContractsModal not found.")
-		return table.concat(lines, "\n"), {}, false, false, false, nil, consortiumSignal
+		return table.concat(lines, "\n"), {}, false, false, false, nil, consortiumSignal, consortiumReason
 	end
 
 	local summary = listArea and listArea:FindFirstChild("Top") and listArea.Top:FindFirstChild("Summary")
@@ -592,8 +592,8 @@ local function evaluateOffers()
 	end)
 
 	table.insert(lines, string.format(
-		"v%s | UI=%s | Active=%s | Consortium=%s | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
-		VERSION, tostring(modalVisible), tostring(hasActive), tostring(consortiumSignal), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
+		"v%s | UI=%s | Active=%s | Consortium=%s (%s) | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
+		VERSION, tostring(modalVisible), tostring(hasActive), tostring(consortiumSignal), tostring(consortiumReason), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
 	))
 	for i, item in ipairs(ranked) do
 		table.insert(lines, string.format(
@@ -602,7 +602,7 @@ local function evaluateOffers()
 		))
 	end
 
-	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal
+	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal, consortiumReason
 end
 
 local function pickBest(ranked)
@@ -717,7 +717,7 @@ if lib then
 
 	local creditsTab = win:CreateTab("Credits", 4483362458)
 	creditsTab:CreateLabel("AI Empire Tycoon v" .. VERSION .. " | made by lpl")
-	creditsTab:CreateLabel("Fixed rate scoring + ConsortiumUpdated guard")
+	creditsTab:CreateLabel("Fixed rate scoring + Consortium Queue: N guard")
 else
 	local gui = Instance.new("ScreenGui")
 	gui.Name = FALLBACK_GUI_NAME
