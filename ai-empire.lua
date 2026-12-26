@@ -1,7 +1,7 @@
 -- AI Empire Tycoon | made by lpl
--- Version 2.1 (UI Request Bids + RollB2BOffers fallback, balanced scoring, live option hints, config persistence)
+-- Version 2.7 (UI kept, fixed rate mode, no repetitive buttons, all toggles ON, ConsortiumUpdated guard)
 
-local VERSION = "2.1"
+local VERSION = "2.7"
 
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -25,39 +25,28 @@ local State = {
 	version = VERSION,
 	running = true,
 	antiAfk = true,
-	autoOpenUi = false,
-	autoRoll = false,
-	rollWhileActive = false,
-	autoPick = false,
+	autoOpenUi = true,
+	autoRoll = true,
+	rollWhileActive = true,
+	autoPick = true,
+	pausePickOnConsortium = true,
+	stopRollOnConsortium = true,
 	interval = 8,
-	durationWeight = 0.4,
-	mode = "balanced",
+	mode = "rate",
 	profileName = "default",
 	selectedProfile = "default",
 	lastReport = "",
 	lastPickAt = 0,
 	lastRollAt = 0,
 	lastOpenAt = 0,
+	lastConsortiumEventAt = 0,
+	consortiumPending = false,
 	failStreak = 0,
-	readyAt = os.clock() + 1.2,
 	connections = {},
 	library = nil,
 	window = nil,
 	fallbackGui = nil,
 	fallbackBox = nil,
-}
-
-local OPTION_HELP = {
-	antiAfk = "Prevents idle disconnect while you stay AFK. Enabled by default.",
-	autoOpenUi = "Opens the Contracts window when a free roll is ready. Never spends Robux.",
-	autoRoll = "Uses Request Bids / RollButton first, then falls back to RollB2BOffers.",
-	rollWhileActive = "Attempts a free roll during an active contract to prep the next one.",
-	autoPick = "Loops Pick Best on the failsafe timer when no contract is active.",
-	mode_balanced = "Balanced: blends profit/min with longer runs for 30m+ AFK gaps.",
-	mode_rate = "Rate: prioritizes the highest payout per minute.",
-	mode_total = "Total: prioritizes the largest raw contract reward.",
-	bias = "0% = pure speed, 40% = balanced long/fast, 100% = strong long-run bias.",
-	interval = "Seconds between automatic failsafe checks and pick retries.",
 }
 
 local function copyClipboard(text)
@@ -193,9 +182,10 @@ local function saveProfile(name, onlyIfNew)
 		autoRoll = State.autoRoll,
 		rollWhileActive = State.rollWhileActive,
 		autoPick = State.autoPick,
+		pausePickOnConsortium = State.pausePickOnConsortium,
+		stopRollOnConsortium = State.stopRollOnConsortium,
 		interval = State.interval,
-		durationWeight = State.durationWeight,
-		mode = State.mode,
+		mode = "rate",
 	}
 	local ok = pcall(function()
 		writefile(path, HttpService:JSONEncode(payload))
@@ -231,9 +221,10 @@ local function loadProfile(name, silent)
 	if type(data.autoRoll) == "boolean" then State.autoRoll = data.autoRoll end
 	if type(data.rollWhileActive) == "boolean" then State.rollWhileActive = data.rollWhileActive end
 	if type(data.autoPick) == "boolean" then State.autoPick = data.autoPick end
+	if type(data.pausePickOnConsortium) == "boolean" then State.pausePickOnConsortium = data.pausePickOnConsortium end
+	if type(data.stopRollOnConsortium) == "boolean" then State.stopRollOnConsortium = data.stopRollOnConsortium end
 	if tonumber(data.interval) then State.interval = math.clamp(tonumber(data.interval), 5, 20) end
-	if tonumber(data.durationWeight) then State.durationWeight = math.clamp(tonumber(data.durationWeight), 0, 1) end
-	if data.mode == "balanced" or data.mode == "rate" or data.mode == "total" then State.mode = data.mode end
+	State.mode = "rate"
 
 	State.profileName = target
 	State.selectedProfile = target
@@ -265,10 +256,29 @@ if LocalPlayer then
 	table.insert(State.connections, LocalPlayer.Idled:Connect(sendAntiAfk))
 end
 
--- B2B Contracts automation
+-- Remotes & Consortium signal tracking
 local Remotes = ReplicatedStorage:FindFirstChild("Shared")
 	and ReplicatedStorage.Shared:FindFirstChild("Remotes")
 local RF_Roll = Remotes and Remotes:FindFirstChild("RollB2BOffers")
+local RE_ConsortiumUpdated = Remotes and Remotes:FindFirstChild("ConsortiumUpdated")
+
+if RE_ConsortiumUpdated and RE_ConsortiumUpdated:IsA("RemoteEvent") then
+	table.insert(State.connections, RE_ConsortiumUpdated.OnClientEvent:Connect(function(...)
+		if not State.running then return end
+		State.lastConsortiumEventAt = os.clock()
+		local payload = select(1, ...)
+		if type(payload) == "table" then
+			local status = string.lower(tostring(payload.status or payload.state or payload.action or ""))
+			if status == "ended" or status == "completed" or status == "expired" or status == "cleared" then
+				State.consortiumPending = false
+			else
+				State.consortiumPending = true
+			end
+		else
+			State.consortiumPending = true
+		end
+	end))
+end
 
 local SUFFIX = { [""] = 1, K = 1e3, M = 1e6, B = 1e9, T = 1e12, QA = 1e15, QI = 1e18 }
 local RARITY_BONUS = {
@@ -325,6 +335,42 @@ local function isModalOpen(modal)
 		cur = cur.Parent
 	end
 	return true
+end
+
+local function isIgnoredChangelogNode(inst)
+	local cur = inst
+	while cur and cur ~= LocalPlayer do
+		local n = string.lower(cur.Name)
+		if string.find(n, "changelog", 1, true) or string.find(n, "update", 1, true) or string.find(n, "patch", 1, true) then
+			return true
+		end
+		cur = cur.Parent
+	end
+	return false
+end
+
+local function getConsortiumStatus()
+	if State.consortiumPending and (os.clock() - State.lastConsortiumEventAt < 120) then
+		return true
+	end
+
+	local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then return false end
+
+	for _, desc in ipairs(pg:GetDescendants()) do
+		if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and not isIgnoredChangelogNode(desc) then
+			local nameLow = string.lower(desc.Name)
+			if string.find(nameLow, "change_", 1, true) or nameLow == "rolepurpose" or nameLow == "tagline" then
+				continue
+			end
+			local txt = string.lower(normalizeText(desc.Text))
+			if string.find(txt, "consortium contract", 1, true)
+				and (string.find(txt, "active", 1, true) or string.find(txt, "ready", 1, true) or string.find(txt, "claim", 1, true) or string.find(txt, "join", 1, true)) then
+				return true
+			end
+		end
+	end
+	return false
 end
 
 local function getListArea()
@@ -456,19 +502,7 @@ end
 
 local function computeScore(reward, runMin, dueMin, needTps, capacity, rarityMult)
 	local rate = (reward > 0 and runMin > 0) and (reward / runMin) or 0
-	local score = 0
-
-	if State.mode == "total" then
-		score = reward
-	elseif State.mode == "rate" then
-		score = rate
-	else
-		local safeMin = math.max(runMin, 1)
-		local durationFactor = (safeMin / 30) ^ State.durationWeight
-		score = (rate > 0 and rate or reward) * durationFactor
-	end
-
-	score *= rarityMult
+	local score = rate * rarityMult
 	if capacity > 0 and needTps > capacity then score *= 0.1 end
 	if dueMin and runMin > 0 and runMin > dueMin then score *= 0.2 end
 	return score, rate
@@ -478,11 +512,12 @@ local function evaluateOffers()
 	local modal = select(1, getContractsModal())
 	local listArea = getListArea()
 	local modalVisible = isModalOpen(modal)
-	local lines = { "=== AI EMPIRE B2B REPORT v" .. VERSION .. " (" .. State.mode .. ") ===" }
+	local consortiumSignal = getConsortiumStatus()
+	local lines = { "=== AI EMPIRE B2B REPORT v" .. VERSION .. " (rate) ===" }
 
 	if not modal then
 		table.insert(lines, "ContractsModal not found.")
-		return table.concat(lines, "\n"), {}, false, false, false, nil
+		return table.concat(lines, "\n"), {}, false, false, false, nil, consortiumSignal
 	end
 
 	local summary = listArea and listArea:FindFirstChild("Top") and listArea.Top:FindFirstChild("Summary")
@@ -557,8 +592,8 @@ local function evaluateOffers()
 	end)
 
 	table.insert(lines, string.format(
-		"v%s | UI=%s | Active=%s | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
-		VERSION, tostring(modalVisible), tostring(hasActive), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
+		"v%s | UI=%s | Active=%s | Consortium=%s | Timer=%ss | FreeRoll=%s | Offers=%d | Every=%ds",
+		VERSION, tostring(modalVisible), tostring(hasActive), tostring(consortiumSignal), tostring(timerSec or -1), tostring(canFreeRoll), #ranked, State.interval
 	))
 	for i, item in ipairs(ranked) do
 		table.insert(lines, string.format(
@@ -567,7 +602,7 @@ local function evaluateOffers()
 		))
 	end
 
-	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn
+	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal
 end
 
 local function pickBest(ranked)
@@ -584,12 +619,10 @@ local function tryFreeRoll(rollBtn)
 	if os.clock() - State.lastRollAt < minGap then return false end
 	State.lastRollAt = os.clock()
 
-	-- 1) UI free roll button first (Request Bids / RollButton)
 	if rollBtn and not isPaidRerollButton(rollBtn) and clickButton(rollBtn) then
 		return true
 	end
 
-	-- 2) Fallback remote if UI click is unavailable
 	if RF_Roll and RF_Roll:IsA("RemoteFunction") then
 		local ok = pcall(function() RF_Roll:InvokeServer() end)
 		return ok
@@ -607,24 +640,6 @@ local function loadRayfield()
 	return nil
 end
 
-local helpLabel = nil
-local function showOptionHelp(key, toast)
-	local text = OPTION_HELP[key]
-	if not text then return end
-	if helpLabel then
-		pcall(function()
-			if type(helpLabel.Set) == "function" then
-				helpLabel:Set(text)
-			else
-				helpLabel.Text = text
-			end
-		end)
-	end
-	if toast and os.clock() >= State.readyAt then
-		notify(text)
-	end
-end
-
 local lib = loadRayfield()
 if lib then
 	State.library = lib
@@ -638,111 +653,50 @@ if lib then
 	State.window = win
 
 	local mainTab = win:CreateTab("Contracts", 4483362458)
-	helpLabel = mainTab:CreateLabel(OPTION_HELP.mode_balanced)
+	mainTab:CreateLabel("Mode: rate (fixed)")
 
 	mainTab:CreateToggle({
 		Name = "Anti-AFK",
 		CurrentValue = true,
-		Callback = function(v)
-			State.antiAfk = v
-			showOptionHelp("antiAfk", false)
-		end,
+		Callback = function(v) State.antiAfk = v end,
 	})
 	mainTab:CreateToggle({
 		Name = "Auto-Open Contracts UI",
-		CurrentValue = false,
-		Callback = function(v)
-			State.autoOpenUi = v
-			showOptionHelp("autoOpenUi", false)
-		end,
+		CurrentValue = true,
+		Callback = function(v) State.autoOpenUi = v end,
 	})
 	mainTab:CreateToggle({
 		Name = "Roll Free Bids When Ready",
-		CurrentValue = false,
-		Callback = function(v)
-			State.autoRoll = v
-			showOptionHelp("autoRoll", false)
-		end,
+		CurrentValue = true,
+		Callback = function(v) State.autoRoll = v end,
 	})
 	mainTab:CreateToggle({
 		Name = "Roll While Active (30m+)",
-		CurrentValue = false,
-		Callback = function(v)
-			State.rollWhileActive = v
-			showOptionHelp("rollWhileActive", false)
-		end,
+		CurrentValue = true,
+		Callback = function(v) State.rollWhileActive = v end,
 	})
 	mainTab:CreateToggle({
-		Name = "Auto-Pick Best (Failsafe)",
-		CurrentValue = false,
-		Callback = function(v)
-			State.autoPick = v
-			showOptionHelp("autoPick", false)
-		end,
+		Name = "Auto-Pick Best",
+		CurrentValue = true,
+		Callback = function(v) State.autoPick = v end,
 	})
-	mainTab:CreateDropdown({
-		Name = "Scoring Mode",
-		Options = { "balanced", "rate", "total" },
-		CurrentOption = { "balanced" },
-		Callback = function(opt)
-			local val = type(opt) == "table" and opt[1] or opt
-			if val == "balanced" or val == "rate" or val == "total" then
-				State.mode = val
-				showOptionHelp("mode_" .. val, true)
-			end
-		end,
+	mainTab:CreateToggle({
+		Name = "Pause Pick On Consortium",
+		CurrentValue = true,
+		Callback = function(v) State.pausePickOnConsortium = v end,
+	})
+	mainTab:CreateToggle({
+		Name = "Stop Roll On Consortium",
+		CurrentValue = true,
+		Callback = function(v) State.stopRollOnConsortium = v end,
 	})
 	mainTab:CreateSlider({
-		Name = "Long Contract Bias",
-		Range = { 0, 100 },
-		Increment = 5,
-		Suffix = "%",
-		CurrentValue = 40,
-		Callback = function(v)
-			State.durationWeight = (tonumber(v) or 40) / 100
-			showOptionHelp("bias", false)
-		end,
-	})
-	mainTab:CreateSlider({
-		Name = "Failsafe Interval",
+		Name = "Interval",
 		Range = { 5, 20 },
 		Increment = 1,
 		Suffix = "s",
 		CurrentValue = 8,
-		Callback = function(v)
-			State.interval = v
-			showOptionHelp("interval", false)
-		end,
-	})
-	mainTab:CreateButton({
-		Name = "Open Contracts Now",
-		Callback = function()
-			local opened = openContractsUi()
-			notify(opened and "Contracts UI opened." or "Could not open Contracts UI.")
-		end,
-	})
-	mainTab:CreateButton({
-		Name = "Pick Best Now",
-		Callback = function()
-			local rep, ranked, _, hasActive = evaluateOffers()
-			State.lastReport = rep
-			if hasActive then
-				notify("A contract is already active.")
-				return
-			end
-			local ok, info = pickBest(ranked)
-			copyClipboard(rep .. "\n" .. info)
-			notify(info)
-		end,
-	})
-	mainTab:CreateButton({
-		Name = "Copy Report",
-		Callback = function()
-			local rep = evaluateOffers()
-			State.lastReport = rep
-			local ok = copyClipboard(rep)
-			notify(ok and "Report copied." or "Clipboard unavailable.")
-		end,
+		Callback = function(v) State.interval = v end,
 	})
 
 	local cfgTab = win:CreateTab("Config", 4483362458)
@@ -755,32 +709,15 @@ if lib then
 			State.selectedProfile = State.profileName
 		end,
 	})
-	cfgTab:CreateButton({
-		Name = "Save Profile",
-		Callback = function() saveProfile(State.profileName, false) end,
-	})
-	cfgTab:CreateButton({
-		Name = "Load Profile",
-		Callback = function() loadProfile(State.selectedProfile, false) end,
-	})
-	cfgTab:CreateButton({
-		Name = "Set Autoload Global",
-		Callback = function() setAutoload(ConfigPaths.GlobalAutoload, "Global") end,
-	})
-	cfgTab:CreateButton({
-		Name = "Set Autoload Place",
-		Callback = function() setAutoload(ConfigPaths.PlaceAutoload, "Place") end,
-	})
-	cfgTab:CreateButton({
-		Name = "Unload Script",
-		Callback = unload,
-	})
+	cfgTab:CreateButton({ Name = "Save Profile", Callback = function() saveProfile(State.profileName, false) end })
+	cfgTab:CreateButton({ Name = "Load Profile", Callback = function() loadProfile(State.selectedProfile, false) end })
+	cfgTab:CreateButton({ Name = "Set Autoload Global", Callback = function() setAutoload(ConfigPaths.GlobalAutoload, "Global") end })
+	cfgTab:CreateButton({ Name = "Set Autoload Place", Callback = function() setAutoload(ConfigPaths.PlaceAutoload, "Place") end })
+	cfgTab:CreateButton({ Name = "Unload Script", Callback = unload })
 
 	local creditsTab = win:CreateTab("Credits", 4483362458)
 	creditsTab:CreateLabel("AI Empire Tycoon v" .. VERSION .. " | made by lpl")
-	creditsTab:CreateLabel("Scoring: balanced (profit/min + long contract bias)")
-	creditsTab:CreateLabel("Roll: UI Request Bids + RollB2BOffers fallback")
-	creditsTab:CreateLabel("UI: Rayfield with native fallback")
+	creditsTab:CreateLabel("Fixed rate scoring + ConsortiumUpdated guard")
 else
 	local gui = Instance.new("ScreenGui")
 	gui.Name = FALLBACK_GUI_NAME
@@ -847,18 +784,20 @@ task.spawn(function()
 			sendAntiAfk()
 		end
 
-		local rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn = evaluateOffers()
+		local rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal = evaluateOffers()
 		State.lastReport = rep
 		if State.fallbackBox then State.fallbackBox.Text = rep end
 
-		if canFreeRoll and State.autoRoll and (not hasActive or State.rollWhileActive) then
+		local blockRollForConsortium = State.stopRollOnConsortium and consortiumSignal
+		if canFreeRoll and State.autoRoll and not blockRollForConsortium and (not hasActive or State.rollWhileActive) then
 			if tryFreeRoll(rollBtn) then
 				task.wait(0.8)
-				rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn = evaluateOffers()
+				rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal = evaluateOffers()
 			end
 		end
 
-		if not hasActive then
+		local blockPickForConsortium = State.pausePickOnConsortium and consortiumSignal
+		if not hasActive and not blockPickForConsortium then
 			if canFreeRoll and State.autoOpenUi and not modalVisible then
 				openContractsUi()
 				task.wait(0.35)
