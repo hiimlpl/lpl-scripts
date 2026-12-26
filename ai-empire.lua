@@ -1,7 +1,7 @@
 -- AI Empire Tycoon | made by lpl
--- Version 2.8 (UI kept, fixed rate mode, no repetitive buttons, all toggles ON, exact Consortium Queue: N detection)
+-- Version 2.9 (auto-cancel B2B on Consortium, keep rolling on Consortium, no Stop Roll toggle, rate-only)
 
-local VERSION = "2.8"
+local VERSION = "2.9"
 
 local g = (type(getgenv) == "function") and getgenv() or nil
 
@@ -30,7 +30,7 @@ local State = {
 	rollWhileActive = true,
 	autoPick = true,
 	pausePickOnConsortium = true,
-	stopRollOnConsortium = true,
+	cancelB2BOnConsortium = true,
 	interval = 8,
 	mode = "rate",
 	profileName = "default",
@@ -39,6 +39,7 @@ local State = {
 	lastPickAt = 0,
 	lastRollAt = 0,
 	lastOpenAt = 0,
+	lastCancelAt = 0,
 	lastConsortiumEventAt = 0,
 	consortiumPending = false,
 	failStreak = 0,
@@ -99,6 +100,7 @@ local function unload()
 	State.autoPick = false
 	State.autoOpenUi = false
 	State.antiAfk = false
+	State.cancelB2BOnConsortium = false
 
 	for _, conn in ipairs(State.connections) do
 		pcall(function() conn:Disconnect() end)
@@ -183,7 +185,7 @@ local function saveProfile(name, onlyIfNew)
 		rollWhileActive = State.rollWhileActive,
 		autoPick = State.autoPick,
 		pausePickOnConsortium = State.pausePickOnConsortium,
-		stopRollOnConsortium = State.stopRollOnConsortium,
+		cancelB2BOnConsortium = State.cancelB2BOnConsortium,
 		interval = State.interval,
 		mode = "rate",
 	}
@@ -222,7 +224,7 @@ local function loadProfile(name, silent)
 	if type(data.rollWhileActive) == "boolean" then State.rollWhileActive = data.rollWhileActive end
 	if type(data.autoPick) == "boolean" then State.autoPick = data.autoPick end
 	if type(data.pausePickOnConsortium) == "boolean" then State.pausePickOnConsortium = data.pausePickOnConsortium end
-	if type(data.stopRollOnConsortium) == "boolean" then State.stopRollOnConsortium = data.stopRollOnConsortium end
+	if type(data.cancelB2BOnConsortium) == "boolean" then State.cancelB2BOnConsortium = data.cancelB2BOnConsortium end
 	if tonumber(data.interval) then State.interval = math.clamp(tonumber(data.interval), 5, 20) end
 	State.mode = "rate"
 
@@ -261,6 +263,8 @@ local Remotes = ReplicatedStorage:FindFirstChild("Shared")
 	and ReplicatedStorage.Shared:FindFirstChild("Remotes")
 local RF_Roll = Remotes and Remotes:FindFirstChild("RollB2BOffers")
 local RE_ConsortiumUpdated = Remotes and Remotes:FindFirstChild("ConsortiumUpdated")
+local R_CancelActiveB2B = Remotes and Remotes:FindFirstChild("CancelActiveB2B")
+local R_CancelB2BContract = Remotes and Remotes:FindFirstChild("CancelB2BContract")
 
 if RE_ConsortiumUpdated and RE_ConsortiumUpdated:IsA("RemoteEvent") then
 	table.insert(State.connections, RE_ConsortiumUpdated.OnClientEvent:Connect(function(...)
@@ -343,20 +347,17 @@ local function getConsortiumStatus()
 				local txt = normalizeText(desc.Text)
 				local low = string.lower(txt)
 
-				-- Exact match from Queue Analyzer: "Queue: 1 · Listed: 1"
 				if desc.Name == "Summary" then
 					local qCount = tonumber(string.match(low, "queue:%s*(%d+)"))
 					if qCount then
 						if qCount > 0 then
 							return true, "Queue:" .. tostring(qCount)
 						else
-							-- Explicit 0 overrides stale event flag
 							State.consortiumPending = false
 						end
 					end
 				end
 
-				-- Direct queue card text
 				if string.find(low, "waiting for capacity", 1, true)
 					or string.find(low, "your contracts (queue)", 1, true) then
 					return true, txt
@@ -365,7 +366,6 @@ local function getConsortiumStatus()
 		end
 	end
 
-	-- Fallback to recent ConsortiumUpdated event
 	if State.consortiumPending and (os.clock() - State.lastConsortiumEventAt < 120) then
 		return true, "ConsortiumUpdated"
 	end
@@ -446,6 +446,42 @@ local function findFreeRollButton(listArea)
 	return nil
 end
 
+local function findCancelB2BButton(modal)
+	if not modal then return nil end
+	for _, desc in ipairs(modal:GetDescendants()) do
+		if desc:IsA("TextButton") then
+			local txt = string.lower(normalizeText(desc.Text))
+			if txt == "cancel contract" or string.find(txt, "cancel contract", 1, true) then
+				return desc
+			end
+		end
+	end
+	return nil
+end
+
+local function cancelActiveB2B(modal)
+	if os.clock() - State.lastCancelAt < 15 then return false end
+	State.lastCancelAt = os.clock()
+
+	local btn = findCancelB2BButton(modal)
+	if btn and clickButton(btn) then
+		return true
+	end
+
+	for _, remote in ipairs({ R_CancelActiveB2B, R_CancelB2BContract }) do
+		if remote then
+			local ok = false
+			if remote:IsA("RemoteFunction") then
+				ok = pcall(function() remote:InvokeServer() end)
+			elseif remote:IsA("RemoteEvent") then
+				ok = pcall(function() remote:FireServer() end)
+			end
+			if ok then return true end
+		end
+	end
+	return false
+end
+
 local function findContractsOpenButton(hud)
 	local pg = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
 	local roots = {}
@@ -517,7 +553,7 @@ local function evaluateOffers()
 
 	if not modal then
 		table.insert(lines, "ContractsModal not found.")
-		return table.concat(lines, "\n"), {}, false, false, false, nil, consortiumSignal, consortiumReason
+		return table.concat(lines, "\n"), {}, false, false, false, nil, consortiumSignal, consortiumReason, nil
 	end
 
 	local summary = listArea and listArea:FindFirstChild("Top") and listArea.Top:FindFirstChild("Summary")
@@ -542,7 +578,7 @@ local function evaluateOffers()
 
 	local activeContract = listArea and listArea:FindFirstChild("ActiveContract")
 	local hasActive = (activeContract and activeContract.Visible)
-		or (modal:FindFirstChild("Cancel contract", true) ~= nil)
+		or (findCancelB2BButton(modal) ~= nil)
 
 	local offersFolder = listArea and listArea:FindFirstChild("Offers")
 	local ranked = {}
@@ -602,7 +638,7 @@ local function evaluateOffers()
 		))
 	end
 
-	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal, consortiumReason
+	return table.concat(lines, "\n"), ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal, consortiumReason, modal
 end
 
 local function pickBest(ranked)
@@ -686,9 +722,9 @@ if lib then
 		Callback = function(v) State.pausePickOnConsortium = v end,
 	})
 	mainTab:CreateToggle({
-		Name = "Stop Roll On Consortium",
+		Name = "Cancel B2B On Consortium",
 		CurrentValue = true,
-		Callback = function(v) State.stopRollOnConsortium = v end,
+		Callback = function(v) State.cancelB2BOnConsortium = v end,
 	})
 	mainTab:CreateSlider({
 		Name = "Interval",
@@ -717,7 +753,7 @@ if lib then
 
 	local creditsTab = win:CreateTab("Credits", 4483362458)
 	creditsTab:CreateLabel("AI Empire Tycoon v" .. VERSION .. " | made by lpl")
-	creditsTab:CreateLabel("Fixed rate scoring + Consortium Queue: N guard")
+	creditsTab:CreateLabel("Auto-cancels B2B for Consortium, keeps rolling")
 else
 	local gui = Instance.new("ScreenGui")
 	gui.Name = FALLBACK_GUI_NAME
@@ -784,15 +820,22 @@ task.spawn(function()
 			sendAntiAfk()
 		end
 
-		local rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal = evaluateOffers()
+		local rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal, _, modal = evaluateOffers()
 		State.lastReport = rep
 		if State.fallbackBox then State.fallbackBox.Text = rep end
 
-		local blockRollForConsortium = State.stopRollOnConsortium and consortiumSignal
-		if canFreeRoll and State.autoRoll and not blockRollForConsortium and (not hasActive or State.rollWhileActive) then
+		if consortiumSignal and hasActive and State.cancelB2BOnConsortium then
+			if cancelActiveB2B(modal) then
+				task.wait(0.8)
+				rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal, _, modal = evaluateOffers()
+			end
+		end
+
+		-- Always keep rolling when allowed (even during Consortium)
+		if canFreeRoll and State.autoRoll and (not hasActive or State.rollWhileActive) then
 			if tryFreeRoll(rollBtn) then
 				task.wait(0.8)
-				rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal = evaluateOffers()
+				rep, ranked, canFreeRoll, hasActive, modalVisible, rollBtn, consortiumSignal, _, modal = evaluateOffers()
 			end
 		end
 
