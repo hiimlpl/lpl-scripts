@@ -179,7 +179,7 @@ TimerBox:AddToggle("IgnoreSinkToggle", {
 
 TimerBox:AddSlider("ReleaseDelaySlider", {
 	Text = "Release Delay (s)",
-	Default = 0.35,
+	Default = 0.58,
 	Min = 0.05,
 	Max = 1.50,
 	Rounding = 2,
@@ -205,8 +205,8 @@ AnkleBox:AddToggle("AnkleEnabledToggle", {
 
 AnkleBox:AddSlider("AnkleRangeSlider", {
 	Text = "Guard Range (studs)",
-	Default = 14,
-	Min = 5,
+	Default = 5,
+	Min = 3,
 	Max = 25,
 	Rounding = 0,
 	Compact = false,
